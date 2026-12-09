@@ -185,3 +185,78 @@ func containsAny(s string, subs ...string) bool {
 	}
 	return false
 }
+
+func TestParseIconParams(t *testing.T) {
+	tests := []struct {
+		name     string
+		raw      string
+		wantID   string
+		wantSize int
+		wantErr  bool
+	}{
+		{name: "valid size", raw: `{"id":"0x3a00007","size":64}`, wantID: "0x3a00007", wantSize: 64},
+		{name: "default size", raw: `{"id":"12345"}`, wantID: "12345", wantSize: DefaultIconSize},
+		{name: "size zero treated as default", raw: `{"id":"12345","size":0}`, wantID: "12345", wantSize: DefaultIconSize},
+		{name: "clamp low", raw: `{"id":"12345","size":8}`, wantID: "12345", wantSize: MinIconSize},
+		{name: "clamp negative", raw: `{"id":"12345","size":-10}`, wantID: "12345", wantSize: MinIconSize},
+		{name: "clamp high", raw: `{"id":"12345","size":4096}`, wantID: "12345", wantSize: MaxIconSize},
+		{name: "size in range", raw: `{"id":"12345","size":96}`, wantID: "12345", wantSize: 96},
+		{name: "trimmed id", raw: `{"id":" 0x10 ","size":64}`, wantID: "0x10", wantSize: 64},
+		{name: "missing params", raw: ``, wantErr: true},
+		{name: "null params", raw: `null`, wantErr: true},
+		{name: "missing id", raw: `{"size":64}`, wantErr: true},
+		{name: "empty id", raw: `{"id":"","size":64}`, wantErr: true},
+		{name: "numeric id", raw: `{"id":12345,"size":64}`, wantErr: true},
+		{name: "string size", raw: `{"id":"12345","size":"64"}`, wantErr: true},
+		{name: "fractional size", raw: `{"id":"12345","size":64.5}`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params, err := ParseIconParams(json.RawMessage(tt.raw))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("ParseIconParams(%q) = %+v, nil error; want error", tt.raw, params)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseIconParams(%q) error = %v", tt.raw, err)
+			}
+			if params.ID != tt.wantID || params.Size != tt.wantSize {
+				t.Fatalf("params = %+v, want id=%q size=%d", params, tt.wantID, tt.wantSize)
+			}
+		})
+	}
+}
+
+func TestNormalizeIconSize(t *testing.T) {
+	cases := map[int]int{
+		0:    DefaultIconSize,
+		16:   MinIconSize,
+		64:   64,
+		128:  MaxIconSize,
+		8:    MinIconSize,
+		-1:   MinIconSize,
+		1000: MaxIconSize,
+	}
+	for input, want := range cases {
+		if got := NormalizeIconSize(input); got != want {
+			t.Fatalf("NormalizeIconSize(%d) = %d, want %d", input, got, want)
+		}
+	}
+}
+
+func TestMarshalIconResult(t *testing.T) {
+	got, err := MarshalResponse(Success(json.RawMessage(`6`), IconResult{
+		ID:   "0x3a00007",
+		PNG:  "iVBORw0KGgo=",
+		Size: 64,
+	}))
+	if err != nil {
+		t.Fatalf("MarshalResponse() error = %v", err)
+	}
+	want := `{"id":6,"ok":true,"result":{"id":"0x3a00007","png":"iVBORw0KGgo=","size":64}}`
+	if string(got) != want {
+		t.Fatalf("response = %s, want %s", got, want)
+	}
+}

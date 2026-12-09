@@ -21,8 +21,10 @@ windows it pins.
 | `backend.go` | `Backend` interface, backend options, protocol-aware error type |
 | `filter.go` | platform independent list filters (title, min size, excluded pids/titles) |
 | `backend_windows.go` | Win32 implementation (`EnumWindows`, `SetWindowPos`, DWM) |
+| `icon_windows.go` | Win32 icon extraction (`WM_GETICON`, `GCLP_HICON`, `SHGetFileInfoW`, GDI → PNG) |
 | `backend_linux.go` | X11/EWMH implementation (`jezek/xgb`, pure Go) |
-| `x11_helpers.go` | pure EWMH decoding/ordering helpers (unit tested on any OS) |
+| `icon.go` | platform independent icon canvas: contain-fit scaling, transparent padding, PNG encoding |
+| `x11_helpers.go` | pure EWMH decoding/ordering helpers (`_NET_WM_ICON` parsing etc., unit tested on any OS) |
 | `backend_other.go` | build-only stub for darwin/other OSes used by tests only |
 | `internal/protocol` | request/response types, parsing and NDJSON encoding |
 | `build.sh` | build entry point used by `scripts/build-native.cjs` |
@@ -100,7 +102,7 @@ topmost-helper [--exclude-pid=<pid>]... [--exclude-title=<text>]... [--log-level
   unknown. The request `id` is echoed byte for byte (number, string, null).
 - Errors use the documented codes: `unknown_command`, `invalid_params`,
   `window_not_found`, `pin_failed`, `x11_unavailable`, `wayland_unsupported`,
-  `unsupported_wm`, `internal`.
+  `unsupported_wm`, `icon_unavailable`, `internal`.
 - `ping` reports `version = 1.0.0`, `capabilities.overlay = false` and:
   - Windows: `platform: "windows"`, `nativePin: true`, `x11: false`,
     `session: "unknown"` (the session field is X11/Wayland specific).
@@ -108,7 +110,14 @@ topmost-helper [--exclude-pid=<pid>]... [--exclude-title=<text>]... [--log-level
     `session: "x11"`.
   - Pure Wayland (no `DISPLAY`): `nativePin: false`, `x11: false`,
     `session: "wayland"`; `list`/`pin` answer `wayland_unsupported`.
-- `list` returns `[]` (never `null`) when there is no window.
+- `list` returns `[]` (never `null`) when there is no window. The list result
+  deliberately carries no icon data; Electron calls `icon` once per new window.
+- `icon` (`{"cmd":"icon","params":{"id":"<windowId>","size":64}}`) returns
+  `{"id":"<windowId>","png":"<base64 PNG>","size":64}`. `size` is optional
+  (default 64) and clamped into `[16, 128]`; the PNG is square, RGBA, and the
+  icon is aspect-fit centered with transparent padding. `png` is bare base64
+  (no `data:` prefix). Errors: `invalid_params` (bad/missing id or size),
+  `window_not_found`, `icon_unavailable` (window exists but has no usable icon).
 
 ### Windows
 
@@ -127,6 +136,14 @@ topmost-helper [--exclude-pid=<pid>]... [--exclude-title=<text>]... [--log-level
   and verify `WS_EX_TOPMOST` afterwards (retried for up to 300 ms). The window is
   never activated, moved or resized. `pin_failed` when the flag does not settle;
   `window_not_found` when the handle is gone.
+- `icon` tries `WM_GETICON(ICON_BIG)`, then `WM_GETICON(ICON_SMALL2/SMALL)`
+  (`SendMessageTimeoutW`, 100 ms timeout so hung apps cannot block the helper),
+  then the class icon (`GetClassLongPtrW(GCLP_HICON / GCLP_HICONSM)`), and
+  finally the executable icon (`SHGetFileInfoW(SHGFI_ICON|SHGFI_LARGEICON)`).
+  The HICON is converted to 32bpp top-down BGRA with
+  `GetIconInfo`→`GetObject`→`GetDIBits` (fallback `DrawIconEx` for monochrome
+  icons); icons without alpha are treated as opaque. GDI objects are released
+  (`DeleteObject`/`DeleteDC`, `DestroyIcon` only for shell-owned handles).
 
 ### Linux (X11)
 
@@ -150,8 +167,18 @@ topmost-helper [--exclude-pid=<pid>]... [--exclude-title=<text>]... [--log-level
   (`action` 1/0, `data[1] = _NET_WM_STATE_ABOVE`, source indication 1) and poll
   `_NET_WM_STATE` for up to 300 ms to verify the result (`pin_failed` on
   timeout, `window_not_found` if the window disappears).
+- `icon` reads `_NET_WM_ICON` (a sequence of `[width, height, ARGB uint32...]`
+  frames). Frame selection prefers frames whose larger edge is in `[64, 128]`
+  (closest to the requested size, larger frame wins ties); if no frame is in
+  that range the largest available frame is used. ARGB is decoded from the X11
+  32-bit property values (little-endian cards) with alpha; frames whose alpha
+  channel is zero everywhere are treated as opaque. Missing/undecodable
+  property → `icon_unavailable`. Note: some window managers (e.g. Openbox)
+  inject a generic fallback `_NET_WM_ICON`; the helper returns whatever the
+  property contains, as the protocol defines the property as the icon source.
 - A pure Wayland session (no `DISPLAY`) still answers `ping`; `list`/`pin`
-  return `wayland_unsupported` so the UI can show an explanation.
+  return `wayland_unsupported` so the UI can show an explanation; `icon`
+  answers `wayland_unsupported` as well.
 
 ### macOS
 
@@ -169,7 +196,10 @@ GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go vet ./...
 go test ./...
 ```
 
-Tests cover the JSON protocol (parsing, id echo, error codes, NDJSON framing),
-the request loop with a fake backend, the shared window filters and the pure X11
-helpers (session detection, z-order ordering, property decoding, window type
-filtering). Linux runtime validation needs an X11 session or Docker with Xvfb.
+Tests cover the JSON protocol (parsing, id echo, error codes, NDJSON framing,
+`icon` params/size clamping), the request loop with a fake backend, the shared
+window filters, icon canvas composition (contain-fit, transparent padding,
+alpha), and the pure X11 helpers (session detection, z-order ordering, property
+decoding, `_NET_WM_ICON` frame parsing/selection, window type filtering).
+`icon` runtime validation on Linux needs X11 (or Docker + Xvfb); the Windows
+icon path is compile/vet verified and follows the Win32 API chain above.

@@ -11,6 +11,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"os"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ type ewmhAtoms struct {
 	netWMPid              xproto.Atom
 	netWMState            xproto.Atom
 	netWMStateAbove       xproto.Atom
+	netWMIcon             xproto.Atom
 	netWMWindowType       xproto.Atom
 	typeNormal            xproto.Atom
 	typeDialog            xproto.Atom
@@ -189,4 +191,132 @@ func windowTypeIncluded(types []xproto.Atom, atoms *ewmhAtoms) bool {
 		}
 	}
 	return included
+}
+
+// netWMIconMaxDimension guards against corrupt _NET_WM_ICON properties that
+// would otherwise allocate absurd amounts of memory.
+const netWMIconMaxDimension = 4096
+
+// iconFrame is one frame of the _NET_WM_ICON property: a width×height ARGB
+// pixel array (each uint32 is 0xAARRGGBB).
+type iconFrame struct {
+	width  int
+	height int
+	pixels []uint32
+}
+
+// parseNetWMIcon decodes an X11 _NET_WM_ICON property value. The property is a
+// sequence of frames, each laid out as [width, height, width*height ARGB
+// uint32 cards]. Malformed or truncated trailing data is ignored.
+func parseNetWMIcon(value []byte) []iconFrame {
+	if len(value) < 8 {
+		return nil
+	}
+	cards := len(value) / 4
+	card := func(index int) uint32 { return xgb.Get32(value[index*4:]) }
+
+	frames := make([]iconFrame, 0, 1)
+	offset := 0
+	for offset+2 <= cards {
+		width := int(card(offset))
+		height := int(card(offset + 1))
+		if width <= 0 || height <= 0 || width > netWMIconMaxDimension || height > netWMIconMaxDimension {
+			break
+		}
+		count := width * height
+		if offset+2+count > cards {
+			break
+		}
+		pixels := make([]uint32, count)
+		for index := 0; index < count; index++ {
+			pixels[index] = card(offset + 2 + index)
+		}
+		frames = append(frames, iconFrame{width: width, height: height, pixels: pixels})
+		offset += 2 + count
+	}
+	return frames
+}
+
+// Icon frames whose larger edge is in this range are preferred: they are large
+// enough to look good at any requested size but small enough to avoid huge
+// properties. Frames outside the range are only used when nothing else exists.
+const (
+	preferredIconFrameMin = 64
+	preferredIconFrameMax = 128
+)
+
+// selectIconFrame picks the best frame for the requested icon size:
+//  1. if any frame has a larger edge in [64, 128], the one closest to the
+//     requested size is used (larger frames win ties),
+//  2. otherwise the largest available frame is used.
+func selectIconFrame(frames []iconFrame, target int) (iconFrame, bool) {
+	if len(frames) == 0 {
+		return iconFrame{}, false
+	}
+	candidates := make([]iconFrame, 0, len(frames))
+	for _, frame := range frames {
+		size := iconFrameSize(frame)
+		if size >= preferredIconFrameMin && size <= preferredIconFrameMax {
+			candidates = append(candidates, frame)
+		}
+	}
+	if len(candidates) == 0 {
+		best := frames[0]
+		for _, frame := range frames[1:] {
+			if frame.width*frame.height > best.width*best.height {
+				best = frame
+			}
+		}
+		return best, true
+	}
+	best := candidates[0]
+	bestDistance := iconFrameDistance(best, target)
+	for _, frame := range candidates[1:] {
+		distance := iconFrameDistance(frame, target)
+		if distance < bestDistance ||
+			(distance == bestDistance && frame.width*frame.height > best.width*best.height) {
+			best, bestDistance = frame, distance
+		}
+	}
+	return best, true
+}
+
+// iconFrameSize returns the larger edge of a frame in pixels.
+func iconFrameSize(frame iconFrame) int {
+	if frame.height > frame.width {
+		return frame.height
+	}
+	return frame.width
+}
+
+func iconFrameDistance(frame iconFrame, target int) int {
+	distance := iconFrameSize(frame) - target
+	if distance < 0 {
+		distance = -distance
+	}
+	return distance
+}
+
+// argbToNRGBA converts one ARGB icon frame into an NRGBA image. Frames whose
+// alpha channel is zero everywhere (legacy applications that never set alpha)
+// are treated as fully opaque.
+func argbToNRGBA(frame iconFrame) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, frame.width, frame.height))
+	anyAlpha := false
+	for index, pixel := range frame.pixels {
+		alpha := uint8(pixel >> 24)
+		if alpha != 0 {
+			anyAlpha = true
+		}
+		img.Pix[index*4+0] = uint8(pixel >> 16)
+		img.Pix[index*4+1] = uint8(pixel >> 8)
+		img.Pix[index*4+2] = uint8(pixel)
+		img.Pix[index*4+3] = alpha
+	}
+	if !anyAlpha {
+		for index := 3; index < len(img.Pix); index += 4 {
+			img.Pix[index] = 0xff
+		}
+	}
+	return img
 }

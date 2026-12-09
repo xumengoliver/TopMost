@@ -200,3 +200,111 @@ func TestWindowTypeIncluded(t *testing.T) {
 		})
 	}
 }
+
+func iconPropertyValue(cards ...uint32) []byte {
+	value := make([]byte, len(cards)*4)
+	for index, card := range cards {
+		xgb.Put32(value[index*4:], card)
+	}
+	return value
+}
+
+func TestParseNetWMIcon(t *testing.T) {
+	value := iconPropertyValue(
+		2, 1, 0xFFFF0000, 0xFF00FF00, // 2x1 frame
+		1, 2, 0x800000FF, 0xFFFFFFFF, // 1x2 frame
+	)
+	frames := parseNetWMIcon(value)
+	if len(frames) != 2 {
+		t.Fatalf("parseNetWMIcon() returned %d frames, want 2", len(frames))
+	}
+	if frames[0].width != 2 || frames[0].height != 1 || len(frames[0].pixels) != 2 {
+		t.Fatalf("frame 0 = %dx%d with %d pixels", frames[0].width, frames[0].height, len(frames[0].pixels))
+	}
+	if frames[0].pixels[0] != 0xFFFF0000 || frames[0].pixels[1] != 0xFF00FF00 {
+		t.Fatalf("frame 0 pixels = %#x", frames[0].pixels)
+	}
+	if frames[1].width != 1 || frames[1].height != 2 {
+		t.Fatalf("frame 1 = %dx%d, want 1x2", frames[1].width, frames[1].height)
+	}
+	if frames[1].pixels[0] != 0x800000FF || frames[1].pixels[1] != 0xFFFFFFFF {
+		t.Fatalf("frame 1 pixels = %#x", frames[1].pixels)
+	}
+}
+
+func TestParseNetWMIconRejectsMalformedData(t *testing.T) {
+	cases := map[string][]byte{
+		"nil":                nil,
+		"short header":       iconPropertyValue(2),
+		"truncated pixels":   iconPropertyValue(2, 2, 0xFFFF0000),
+		"zero width":         iconPropertyValue(0, 2),
+		"zero height":        iconPropertyValue(2, 0),
+		"negative as uint32": iconPropertyValue(0xFFFFFFFF, 2),
+		"absurd dimensions":  iconPropertyValue(100000, 100000),
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			if frames := parseNetWMIcon(value); len(frames) != 0 {
+				t.Fatalf("parseNetWMIcon(%v) = %d frames, want 0", value, len(frames))
+			}
+		})
+	}
+
+	// Trailing partial data after a valid frame is ignored.
+	value := iconPropertyValue(1, 1, 0xFFFFFFFF, 5)
+	frames := parseNetWMIcon(value)
+	if len(frames) != 1 || frames[0].pixels[0] != 0xFFFFFFFF {
+		t.Fatalf("parseNetWMIcon() = %+v, want one valid frame", frames)
+	}
+}
+
+func TestSelectIconFrame(t *testing.T) {
+	frame := func(width, height int) iconFrame {
+		return iconFrame{width: width, height: height, pixels: make([]uint32, width*height)}
+	}
+	cases := []struct {
+		name   string
+		frames []iconFrame
+		target int
+		wantW  int
+		wantH  int
+		wantOK bool
+	}{
+		{name: "empty", frames: nil, wantOK: false},
+		{name: "exact target", frames: []iconFrame{frame(16, 16), frame(64, 64)}, target: 64, wantW: 64, wantH: 64, wantOK: true},
+		{name: "preferred range wins over tiny frame", frames: []iconFrame{frame(16, 16), frame(64, 64)}, target: 16, wantW: 64, wantH: 64, wantOK: true},
+		{name: "closest in range", frames: []iconFrame{frame(64, 64), frame(128, 128)}, target: 96, wantW: 128, wantH: 128, wantOK: true},
+		{name: "range preferred over closer small frame", frames: []iconFrame{frame(16, 16), frame(128, 128)}, target: 64, wantW: 128, wantH: 128, wantOK: true},
+		{name: "fallback largest when nothing in range", frames: []iconFrame{frame(32, 32), frame(256, 256)}, target: 100, wantW: 256, wantH: 256, wantOK: true},
+		{name: "tie prefers larger", frames: []iconFrame{frame(48, 48), frame(80, 80)}, target: 64, wantW: 80, wantH: 80, wantOK: true},
+		{name: "non square uses larger edge", frames: []iconFrame{frame(100, 50)}, target: 64, wantW: 100, wantH: 50, wantOK: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			selected, ok := selectIconFrame(tc.frames, tc.target)
+			if ok != tc.wantOK {
+				t.Fatalf("selectIconFrame() ok = %v, want %v", ok, tc.wantOK)
+			}
+			if ok && (selected.width != tc.wantW || selected.height != tc.wantH) {
+				t.Fatalf("selected %dx%d, want %dx%d", selected.width, selected.height, tc.wantW, tc.wantH)
+			}
+		})
+	}
+}
+
+func TestARGBNRGBA(t *testing.T) {
+	frame := iconFrame{width: 2, height: 1, pixels: []uint32{0xFFFF0000, 0x8000FF00}}
+	img := argbToNRGBA(frame)
+	if got := img.NRGBAAt(0, 0); got.R != 255 || got.G != 0 || got.B != 0 || got.A != 255 {
+		t.Fatalf("pixel 0 = %+v, want opaque red", got)
+	}
+	if got := img.NRGBAAt(1, 0); got.R != 0 || got.G != 255 || got.B != 0 || got.A != 128 {
+		t.Fatalf("pixel 1 = %+v, want half-transparent green", got)
+	}
+
+	// Alpha 0 everywhere: legacy/faulty icons are treated as opaque.
+	legacy := argbToNRGBA(iconFrame{width: 1, height: 1, pixels: []uint32{0x000000FF}})
+	if got := legacy.NRGBAAt(0, 0); got.A != 255 || got.B != 255 {
+		t.Fatalf("legacy pixel = %+v, want opaque blue", got)
+	}
+}

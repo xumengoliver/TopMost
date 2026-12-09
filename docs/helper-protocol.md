@@ -123,10 +123,34 @@ Linux 无 X11（纯 Wayland 会话）时仍要能启动并响应 `ping`（`nativ
   `_NET_WM_STATE`（最多重试 ~300ms）。窗口不存在或已销毁 → `window_not_found`。
 - 不改变窗口焦点、不移动/缩放窗口（Windows 的 `SWP_NOACTIVATE` 必须带）。
 
+### `icon`
+
+为指定窗口生成 **方形 RGBA PNG 图标**（base64，不含 `data:` 前缀），供界面展示真实应用/窗口图标。
+`list` 不附带图标数据，Electron 只在首次见到新窗口时调用一次并按窗口缓存。
+
+```json
+{"id": 6, "cmd": "icon", "params": {"id": "0x3a00007", "size": 64}}
+```
+
+成功：
+
+```json
+{"id": 6, "ok": true, "result": {"id": "0x3a00007", "png": "iVBORw0KGgo...", "size": 64}}
+```
+
+- `size` 可选，默认 64，clamp 到 `[16, 128]`；返回的 PNG 宽高均为 `size`，图标内容等比缩放居中，空白透明。
+- Windows 图标来源优先级：`WM_GETICON(ICON_BIG)` → 窗口类图标 `GCLP_HICON` → 可执行文件图标
+  （`SHGetFileInfoW`，`SHGFI_ICON | SHGFI_LARGEICON`）。取到 HICON 后用 GDI 转 32bpp
+  DIB（正确处理 alpha），再缩放/编码 PNG。
+- Linux 图标来源：窗口 `_NET_WM_ICON` 属性（ARGB uint32 数组）。选最大且尽量接近请求尺寸的
+  一帧，转 RGBA 后缩放；缺失或不可解码 → `icon_unavailable`。
+- 窗口不存在 → `window_not_found`；无图标 → `icon_unavailable`（不是致命错误）。
+- 实现禁止阻塞超过 ~200ms；异常不得写入 stdout 非 JSON 内容。
+
 ### 错误码
 
 `unknown_command`, `invalid_params`, `window_not_found`, `pin_failed`,
-`x11_unavailable`, `wayland_unsupported`, `unsupported_wm`, `internal`。
+`x11_unavailable`, `wayland_unsupported`, `unsupported_wm`, `icon_unavailable`, `internal`。
 
 ### 启动参数
 
@@ -144,6 +168,7 @@ Electron 传给 helper 的环境变量：`TOPMOST_APP_PID`（本应用 pid），
 
 ```
 topmost-mac list [--exclude-pid=<pid>]
+topmost-mac icon --pid=<pid> [--size=64]
 topmost-mac permissions
 topmost-mac request-screen-capture      # 触发系统屏幕录制授权弹窗
 topmost-mac request-accessibility       # 触发辅助功能授权提示
@@ -197,6 +222,20 @@ topmost-mac version
 
 - `accessibility`: `AXIsProcessTrusted()`
 - `screenRecording`: `CGPreflightScreenCaptureAccess()`
+
+### `icon`
+
+输出指定进程的 macOS 应用图标（PNG base64，方形）：
+
+```json
+{"ok": true, "png": "iVBORw0KGgo...", "size": 64}
+```
+
+- 输入：`--pid=<pid>`（必填，正整数），`--size=<n>`（可选，默认 64，clamp 到 `[16,128]`）。
+- 用 `NSRunningApplication(processIdentifier:)` 找到 app，优先
+  `NSWorkspace.shared.icon(forFile: bundleURL.path)`，否则
+  `NSWorkspace.shared.icon(forFile: executableURL.path)`；图标等比缩放到透明方形画布，编码 PNG。
+- 取不到图标（进程不存在/无 bundle/无图标）→ `{"ok":false,"error":{"code":"icon_unavailable",...}}`，exit 1。
 
 ### 构建
 

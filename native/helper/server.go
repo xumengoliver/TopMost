@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,6 +116,25 @@ func (s *server) dispatch(req *protocol.Request) (resp protocol.Response, quit b
 			return s.failure(req.ID, err), false
 		}
 		return protocol.Success(req.ID, protocol.PinResult{ID: params.ID, Pinned: pinned}), false
+
+	case "icon":
+		params, err := protocol.ParseIconParams(req.Params)
+		if err != nil {
+			return protocol.Failure(req.ID, protocol.CodeInvalidParams, err.Error()), false
+		}
+		png, err := s.backend.Icon(params.ID, params.Size)
+		if err != nil {
+			return s.failure(req.ID, err), false
+		}
+		if len(png) == 0 {
+			return protocol.Failure(req.ID, protocol.CodeIconUnavailable,
+				fmt.Sprintf("no icon available for window %s", params.ID)), false
+		}
+		return protocol.Success(req.ID, protocol.IconResult{
+			ID:   params.ID,
+			PNG:  base64.StdEncoding.EncodeToString(png),
+			Size: params.Size,
+		}), false
 
 	case "quit":
 		return protocol.Success(req.ID, struct{}{}), true

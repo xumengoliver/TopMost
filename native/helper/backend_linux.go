@@ -207,6 +207,48 @@ func (b *linuxBackend) Pin(id string, pinned bool) error {
 	}
 }
 
+func (b *linuxBackend) Icon(id string, size int) ([]byte, error) {
+	win, err := parseLinuxWindowID(id)
+	if err != nil {
+		return nil, newHelperError(protocol.CodeInvalidParams, err.Error())
+	}
+	size = protocol.NormalizeIconSize(size)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.connectLocked(); err != nil {
+		return nil, err
+	}
+	if !b.windowExistsLocked(win) {
+		return nil, newHelperError(protocol.CodeWindowNotFound, fmt.Sprintf("window %s does not exist", id))
+	}
+
+	value, _, format, err := getProperty(b.conn, win, b.atoms.netWMIcon, xproto.AtomCardinal)
+	if err != nil {
+		if !b.windowExistsLocked(win) {
+			return nil, newHelperError(protocol.CodeWindowNotFound, fmt.Sprintf("window %s disappeared", id))
+		}
+		return nil, newHelperError(protocol.CodeIconUnavailable,
+			fmt.Sprintf("cannot read _NET_WM_ICON for window %s: %v", id, err))
+	}
+	if format != 32 || len(value) == 0 {
+		return nil, newHelperError(protocol.CodeIconUnavailable,
+			fmt.Sprintf("window %s has no _NET_WM_ICON", id))
+	}
+	frames := parseNetWMIcon(value)
+	frame, ok := selectIconFrame(frames, size)
+	if !ok {
+		return nil, newHelperError(protocol.CodeIconUnavailable,
+			fmt.Sprintf("window %s has no decodable _NET_WM_ICON frame", id))
+	}
+	png, err := composeIconPNG(argbToNRGBA(frame), size)
+	if err != nil {
+		return nil, newHelperError(protocol.CodeIconUnavailable,
+			fmt.Sprintf("cannot encode icon for window %s: %v", id, err))
+	}
+	return png, nil
+}
+
 // connectLocked establishes the X11 connection and verifies EWMH support. It is
 // a no-op when already connected.
 func (b *linuxBackend) connectLocked() error {
@@ -350,6 +392,7 @@ func internEWMHAtoms(conn *xgb.Conn, atoms *ewmhAtoms) error {
 		{&atoms.netWMPid, "_NET_WM_PID"},
 		{&atoms.netWMState, "_NET_WM_STATE"},
 		{&atoms.netWMStateAbove, "_NET_WM_STATE_ABOVE"},
+		{&atoms.netWMIcon, "_NET_WM_ICON"},
 		{&atoms.netWMWindowType, "_NET_WM_WINDOW_TYPE"},
 		{&atoms.typeNormal, "_NET_WM_WINDOW_TYPE_NORMAL"},
 		{&atoms.typeDialog, "_NET_WM_WINDOW_TYPE_DIALOG"},

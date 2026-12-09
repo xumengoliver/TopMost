@@ -81,6 +81,9 @@ function createSwiftHelper(binaryPath, { logger = console, timeoutMs = 5000 } = 
       cache.permissions = null;
       return payload;
     },
+    async icon({ pid, size = 64 } = {}) {
+      return run(['icon', `--pid=${pid}`, `--size=${size}`], { timeout: 3000 });
+    },
     async version() {
       return run(['version']);
     },

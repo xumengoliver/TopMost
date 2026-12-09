@@ -3,8 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image/color"
+	"image/png"
 	"io"
 	"strings"
 	"testing"
@@ -14,12 +17,20 @@ import (
 
 // fakeBackend records the calls made by the server and returns canned results.
 type fakeBackend struct {
-	state    backendState
-	windows  []protocol.Window
-	listErr  error
-	pinErr   error
-	pinCalls []pinCall
-	closed   bool
+	state     backendState
+	windows   []protocol.Window
+	listErr   error
+	pinErr    error
+	iconPNG   []byte
+	iconErr   error
+	pinCalls  []pinCall
+	iconCalls []iconCall
+	closed    bool
+}
+
+type iconCall struct {
+	id   string
+	size int
 }
 
 type pinCall struct {
@@ -34,6 +45,11 @@ func (f *fakeBackend) List() ([]protocol.Window, error) { return f.windows, f.li
 func (f *fakeBackend) Pin(id string, pinned bool) error {
 	f.pinCalls = append(f.pinCalls, pinCall{id: id, pinned: pinned})
 	return f.pinErr
+}
+
+func (f *fakeBackend) Icon(id string, size int) ([]byte, error) {
+	f.iconCalls = append(f.iconCalls, iconCall{id: id, size: size})
+	return f.iconPNG, f.iconErr
 }
 
 func (f *fakeBackend) Close() { f.closed = true }
@@ -366,5 +382,139 @@ func TestServerStopsOnQuit(t *testing.T) {
 	}
 	if backend.closed {
 		t.Fatal("server must not close the backend; main owns its lifecycle")
+	}
+}
+
+func mustIconPNG(t *testing.T) []byte {
+	t.Helper()
+	data, err := composeIconPNG(solidNRGBA(2, 2, color.NRGBA{R: 255, A: 255}), protocol.DefaultIconSize)
+	if err != nil {
+		t.Fatalf("composeIconPNG() error = %v", err)
+	}
+	return data
+}
+
+func TestServeIcon(t *testing.T) {
+	pngData := mustIconPNG(t)
+	backend := &fakeBackend{iconPNG: pngData}
+	responses, _ := runServer(t, backend,
+		"{\"id\":1,\"cmd\":\"icon\",\"params\":{\"id\":\"0x3a00007\",\"size\":64}}\n")
+	if len(responses) != 1 || !responses[0].OK {
+		t.Fatalf("unexpected responses: %+v", responses)
+	}
+	result := decodeResult[protocol.IconResult](t, responses[0])
+	if result.ID != "0x3a00007" || result.Size != 64 {
+		t.Fatalf("unexpected icon result: %+v", result)
+	}
+	if strings.HasPrefix(result.PNG, "data:") {
+		t.Fatalf("png must be bare base64 without data: prefix: %q", result.PNG)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(result.PNG)
+	if err != nil {
+		t.Fatalf("png is not valid base64: %v", err)
+	}
+	if !bytes.Equal(decoded, pngData) {
+		t.Fatal("decoded PNG does not match the backend output")
+	}
+	img, err := png.Decode(bytes.NewReader(decoded))
+	if err != nil {
+		t.Fatalf("decoded icon is not a valid PNG: %v", err)
+	}
+	if bounds := img.Bounds(); bounds.Dx() != 64 || bounds.Dy() != 64 {
+		t.Fatalf("icon bounds = %v, want 64x64", bounds)
+	}
+	if len(backend.iconCalls) != 1 || backend.iconCalls[0] != (iconCall{id: "0x3a00007", size: 64}) {
+		t.Fatalf("backend icon calls = %+v", backend.iconCalls)
+	}
+}
+
+func TestServeIconDefaultsAndClampsSize(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{name: "default", raw: `{"id":"42"}`, want: protocol.DefaultIconSize},
+		{name: "clamp high", raw: `{"id":"42","size":9999}`, want: protocol.MaxIconSize},
+		{name: "clamp low", raw: `{"id":"42","size":4}`, want: protocol.MinIconSize},
+		{name: "in range", raw: `{"id":"42","size":96}`, want: 96},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeBackend{iconPNG: mustIconPNG(t)}
+			input := `{"id":1,"cmd":"icon","params":` + tc.raw + "}\n"
+			responses, _ := runServer(t, backend, input)
+			if len(responses) != 1 || !responses[0].OK {
+				t.Fatalf("unexpected responses: %+v", responses)
+			}
+			result := decodeResult[protocol.IconResult](t, responses[0])
+			if result.Size != tc.want {
+				t.Fatalf("result size = %d, want %d", result.Size, tc.want)
+			}
+			if len(backend.iconCalls) != 1 || backend.iconCalls[0].size != tc.want {
+				t.Fatalf("backend icon calls = %+v, want size %d", backend.iconCalls, tc.want)
+			}
+		})
+	}
+}
+
+func TestServeIconParamErrors(t *testing.T) {
+	cases := []string{
+		"{\"id\":1,\"cmd\":\"icon\"}\n",
+		"{\"id\":2,\"cmd\":\"icon\",\"params\":{}}\n",
+		"{\"id\":3,\"cmd\":\"icon\",\"params\":{\"id\":\"\"}}\n",
+		"{\"id\":4,\"cmd\":\"icon\",\"params\":{\"id\":12}}\n",
+		"{\"id\":5,\"cmd\":\"icon\",\"params\":{\"id\":\"42\",\"size\":\"64\"}}\n",
+		"{\"id\":6,\"cmd\":\"icon\",\"params\":null}\n",
+	}
+	for _, input := range cases {
+		backend := &fakeBackend{iconPNG: mustIconPNG(t)}
+		responses, _ := runServer(t, backend, input)
+		if len(responses) != 1 || responses[0].OK {
+			t.Fatalf("input %q: unexpected responses %+v", input, responses)
+		}
+		if responses[0].Error.Code != protocol.CodeInvalidParams {
+			t.Fatalf("input %q: error code = %q, want invalid_params", input, responses[0].Error.Code)
+		}
+		if len(backend.iconCalls) != 0 {
+			t.Fatalf("input %q: backend must not be called on invalid params", input)
+		}
+	}
+}
+
+func TestServeIconBackendErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"icon unavailable", newHelperError(protocol.CodeIconUnavailable, "no icon"), protocol.CodeIconUnavailable},
+		{"window not found", newHelperError(protocol.CodeWindowNotFound, "gone"), protocol.CodeWindowNotFound},
+		{"generic becomes internal", errors.New("boom"), protocol.CodeInternal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeBackend{iconErr: tc.err}
+			responses, _ := runServer(t, backend,
+				"{\"id\":1,\"cmd\":\"icon\",\"params\":{\"id\":\"42\"}}\n")
+			if len(responses) != 1 || responses[0].OK {
+				t.Fatalf("unexpected responses: %+v", responses)
+			}
+			if responses[0].Error.Code != tc.code {
+				t.Fatalf("error code = %q, want %q", responses[0].Error.Code, tc.code)
+			}
+		})
+	}
+}
+
+func TestServeIconEmptyPNGIsUnavailable(t *testing.T) {
+	backend := &fakeBackend{iconPNG: nil}
+	responses, _ := runServer(t, backend,
+		"{\"id\":1,\"cmd\":\"icon\",\"params\":{\"id\":\"42\"}}\n")
+	if len(responses) != 1 || responses[0].OK {
+		t.Fatalf("unexpected responses: %+v", responses)
+	}
+	if responses[0].Error.Code != protocol.CodeIconUnavailable {
+		t.Fatalf("error code = %q, want icon_unavailable", responses[0].Error.Code)
 	}
 }

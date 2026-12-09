@@ -59,6 +59,8 @@ type WindowInfo = {
   process: string; path: string; bundleId: string; pid: number;
   rect: {x:number;y:number;width:number;height:number};
   pinned: boolean; pinMode: 'native' | 'overlay'; platform: string;
+  /** 真实窗口/应用图标（data:image/png;base64）或 null；null 时使用字母头像 */
+  icon?: string | null;
 };
 
 type WindowSnapshot = {

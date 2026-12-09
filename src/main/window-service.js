@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require('node:events');
 const { matchRule, windowKey } = require('./rules');
+const { WindowIconCache } = require('./icon-cache');
 
 const RETRY_INIT_MS = 10000;
 
@@ -35,6 +36,16 @@ class WindowService extends EventEmitter {
     this.pinInFlight = new Set();
     this._lastInitAttempt = 0;
     this._initError = null;
+    this.iconCache = new WindowIconCache({
+      fetchIcon: (win) => (typeof adapter.getWindowIcon === 'function' ? adapter.getWindowIcon(win) : null),
+      logger,
+      onUpdate: () => this._emitIconUpdate(),
+    });
+  }
+
+  _emitIconUpdate() {
+    if (!this.started) return;
+    this.emit('snapshot', this.snapshot());
   }
 
   get intervalMs() {
@@ -105,9 +116,10 @@ class WindowService extends EventEmitter {
     const autoPinnedCount = [...this.autoPinned.keys()].filter((key) =>
       this.windows.some((win) => win.key === key),
     ).length;
+    const windows = this.windows.map((win) => ({ ...win, icon: this.iconCache.get(win) }));
     return {
       platform: this.adapter.platform,
-      windows: this.windows,
+      windows,
       stats: {
         total: this.windows.length,
         pinned: pinnedWindows.length,
@@ -149,6 +161,11 @@ class WindowService extends EventEmitter {
 
     this.windows = windows;
     this.lastUpdatedAt = new Date().toISOString();
+    try {
+      this.iconCache.ensure(windows);
+    } catch (error) {
+      this.logger.warn?.('[service] icon ensure failed:', error.message);
+    }
 
     const byKey = new Map(windows.map((win) => [win.key, win]));
     for (const key of this.autoPinned.keys()) if (!byKey.has(key)) this.autoPinned.delete(key);
@@ -293,6 +310,7 @@ class WindowService extends EventEmitter {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this._unsubscribeStore?.();
+    this.iconCache.dispose();
     await this.adapter.dispose?.();
   }
 }

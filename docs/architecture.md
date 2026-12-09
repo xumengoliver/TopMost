@@ -145,7 +145,8 @@ adapter = {
   "pid": 123,
   "rect": { "x": 0, "y": 0, "width": 800, "height": 600 },
   "pinned": false,
-  "pinMode": "native"       // native | overlay
+  "pinMode": "native",      // native | overlay
+  "icon": "data:image/png;base64,..."  // 真实窗口/应用图标；拿不到时为 null，UI 回退字母头像
 }
 ```
 

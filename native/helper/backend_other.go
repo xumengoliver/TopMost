@@ -35,4 +35,9 @@ func (b *stubBackend) Pin(id string, pinned bool) error {
 		fmt.Sprintf("native window helper is not implemented on %s", runtime.GOOS))
 }
 
+func (b *stubBackend) Icon(id string, size int) ([]byte, error) {
+	return nil, newHelperError(protocol.CodeInternal,
+		fmt.Sprintf("native window helper is not implemented on %s", runtime.GOOS))
+}
+
 func (b *stubBackend) Close() {}

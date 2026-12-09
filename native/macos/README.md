@@ -1,13 +1,13 @@
 # macOS Swift helper（`topmost-mac`）
 
-`native/macos/` 下的 Swift 一次性 CLI，供 Electron 主进程在 macOS 上枚举窗口和查询
-TCC 权限。协议见 [`docs/helper-protocol.md`](../../docs/helper-protocol.md) 第 2 节，
+`native/macos/` 下的 Swift 一次性 CLI，供 Electron 主进程在 macOS 上枚举窗口、读取应用
+图标和查询 TCC 权限。协议见 [`docs/helper-protocol.md`](../../docs/helper-protocol.md) 第 2 节，
 整体设计见 [`docs/architecture.md`](../../docs/architecture.md)。
 
 - 只使用系统框架（AppKit / CoreGraphics / ApplicationServices），无第三方依赖、无 SwiftPM。
 - 产物：`native/bin/macos/topmost-mac`，universal binary（arm64 + x86_64），
   `minOS 12.0`，ad-hoc 签名。`native/bin/` 已被 `.gitignore` 忽略。
-- macOS 没有公开 API 可以把**别的进程**的窗口置顶，所以本 helper 只做「枚举 + 权限」；
+- macOS 没有公开 API 可以把**别的进程**的窗口置顶，所以本 helper 只做「枚举 + 图标 + 权限」；
   置顶由 Electron 侧的镜像悬浮窗实现。因此输出里的 `pinned` 恒为 `false`，
   `pinMode` 恒为 `"overlay"`。
 
@@ -54,6 +54,7 @@ codesign -dv native/bin/macos/topmost-mac       # Signature=adhoc
 
 ```bash
 topmost-mac list [--exclude-pid=<pid> ...]
+topmost-mac icon --pid=<pid> [--size=64]
 topmost-mac permissions
 topmost-mac request-screen-capture
 topmost-mac request-accessibility
@@ -62,7 +63,7 @@ topmost-mac version
 
 所有命令向 stdout 输出**恰好一行** JSON，诊断信息只写 stderr；成功退出码 0，失败退出码 1，
 失败格式为 `{"ok":false,"error":{"code":"...","message":"..."}}`
-（错误码沿用 Go helper 的词汇：`unknown_command` / `invalid_params` / `internal`）。
+（错误码沿用 Go helper 的词汇：`unknown_command` / `invalid_params` / `icon_unavailable` / `internal`）。
 
 ### `list`
 
@@ -95,6 +96,29 @@ topmost-mac version
   按 bundleId 前缀 + 进程名兜底）。
 - **无屏幕录制权限时** macOS 会隐藏 `kCGWindowName`：此时不启用「标题非空」过滤，
   窗口照常返回，`title` 为 `""`（Electron 侧用 `窗口 #<id>` 兜底），不报错。
+
+### `icon`
+
+返回某个运行中进程的**真实 macOS 应用图标**（PNG base64，方形、透明背景）：
+
+```bash
+topmost-mac icon --pid=<pid> [--size=64]
+```
+
+```json
+{"ok":true,"png":"iVBORw0KGgo...","size":64}
+```
+
+- `--pid`：必填，正整数，通常来自 `list` 输出里的 `windows[].pid`。
+- `--size`：可选，默认 `64`，clamp 到 `[16, 128]`；输出 JSON 里的 `size` 是实际渲染尺寸。
+- 图标来源：`NSRunningApplication(processIdentifier:)`，优先
+  `NSWorkspace.shared.icon(forFile: bundleURL.path)`，回退 `executableURL.path`；
+  图标等比缩放、居中绘制到透明方形画布，再用 `NSBitmapImageRep` 编码 PNG。
+- 失败（进程不存在 / 没有 bundle 与可执行文件 / 取不到图标）：
+  `{"ok":false,"error":{"code":"icon_unavailable","message":"..."}}`，exit 1。
+- 渲染是确定性的（同一 pid + size 多次调用 base64 完全一致），单次调用约 20–40ms；
+  Electron 可直接把 `png` 拼成 `data:image/png;base64,<png>` 作为 `img.src`。
+- 读取 app 图标**不需要**屏幕录制/辅助功能权限（图标来自 app bundle 文件）。
 
 ### `permissions`
 

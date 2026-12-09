@@ -127,6 +127,13 @@ class HelperAdapter extends EventEmitter {
     return windows.map((win) => normalizeWindow(win, this.platform));
   }
 
+  async getWindowIcon(win) {
+    const result = await this._call('icon', { id: win.id, size: 64 });
+    return typeof result?.png === 'string' && result.png
+      ? `data:image/png;base64,${result.png}`
+      : null;
+  }
+
   async pin(win) {
     await this._call('pin', { id: win.id });
   }

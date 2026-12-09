@@ -31,6 +31,11 @@ type Backend interface {
 	// previously returned from List. It must not move, resize or focus the
 	// window.
 	Pin(id string, pinned bool) error
+	// Icon renders the icon of a window identified by the opaque id as a square
+	// PNG with an edge length of size pixels (size is already normalized to
+	// [MinIconSize, MaxIconSize]). It returns an icon_unavailable helperError
+	// when the window has no usable icon.
+	Icon(id string, size int) ([]byte, error)
 	// Close releases platform resources.
 	Close()
 }

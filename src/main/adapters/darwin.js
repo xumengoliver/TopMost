@@ -57,6 +57,13 @@ class DarwinAdapter extends require('node:events').EventEmitter {
     );
   }
 
+  async getWindowIcon(win) {
+    const payload = await this.swift.icon({ pid: win.pid, size: 64 });
+    return typeof payload?.png === 'string' && payload.png
+      ? `data:image/png;base64,${payload.png}`
+      : null;
+  }
+
   async pin(win) {
     await this.overlayManager.pin(win);
   }

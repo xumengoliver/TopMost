@@ -14,6 +14,7 @@ enum TopMostCLI {
     private static let usage = """
     usage: topmost-mac <command> [options]
       list [--exclude-pid=<pid> ...]   list on-screen windows (front-to-back z-order)
+      icon --pid=<pid> [--size=<n>]    render the app icon for a pid as base64 PNG (default 64, clamp 16..128)
       permissions                      report accessibility / screen-recording permission
       request-screen-capture           trigger the screen-recording authorization prompt
       request-accessibility            trigger the accessibility authorization prompt
@@ -31,6 +32,9 @@ enum TopMostCLI {
             case "list":
                 let excludedPIDs = try parseExcludedPIDs(rest)
                 return try runList(excludedPIDs: excludedPIDs)
+            case "icon":
+                let options = try parseIconOptions(rest)
+                return runIcon(pid: options.pid, requestedSize: options.size)
             case "permissions":
                 try requireNoArguments(rest)
                 HelperOutput.success([
@@ -87,6 +91,23 @@ enum TopMostCLI {
         return 0
     }
 
+    private static func runIcon(pid: pid_t, requestedSize: Int) -> Int32 {
+        do {
+            let icon = try AppIconProvider.icon(forPID: pid, requestedSize: requestedSize)
+            HelperOutput.success([
+                ("png", .string(icon.pngBase64)),
+                ("size", .int(icon.size)),
+            ])
+            return 0
+        } catch let error as AppIconProviderError {
+            HelperOutput.failure(code: "icon_unavailable", message: error.localizedDescription)
+            return 1
+        } catch {
+            HelperOutput.failure(code: "internal", message: "unexpected error: \(error)")
+            return 1
+        }
+    }
+
     // MARK: - Argument parsing
 
     private static func requireNoArguments(_ arguments: [String]) throws {
@@ -141,5 +162,48 @@ enum TopMostCLI {
             throw HelperError.invalidParams("\(source) requires a positive integer, got '\(rawValue)'")
         }
         return pid
+    }
+
+    /// Parses `icon --pid=<pid> [--size=<n>]` (both `--opt=value` and
+    /// `--opt value` forms, matching the other commands). The size is clamped to
+    /// the protocol range; only a non-positive/non-integer size is a user error.
+    private static func parseIconOptions(_ arguments: [String]) throws -> (pid: pid_t, size: Int) {
+        var pid: pid_t?
+        var requestedSize = AppIconProvider.defaultSize
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            if argument.hasPrefix("--pid=") {
+                pid = try parsePID(String(argument.dropFirst("--pid=".count)), source: "--pid")
+            } else if argument == "--pid" {
+                guard index + 1 < arguments.count else {
+                    throw HelperError.invalidParams("--pid requires a value\n" + usage)
+                }
+                pid = try parsePID(arguments[index + 1], source: "--pid")
+                index += 1
+            } else if argument.hasPrefix("--size=") {
+                requestedSize = try parseIconSize(String(argument.dropFirst("--size=".count)))
+            } else if argument == "--size" {
+                guard index + 1 < arguments.count else {
+                    throw HelperError.invalidParams("--size requires a value\n" + usage)
+                }
+                requestedSize = try parseIconSize(arguments[index + 1])
+                index += 1
+            } else {
+                throw HelperError.invalidParams("unknown option '\(argument)'\n" + usage)
+            }
+            index += 1
+        }
+        guard let pid else {
+            throw HelperError.invalidParams("icon requires --pid=<pid>\n" + usage)
+        }
+        return (pid, AppIconProvider.clampedSize(requestedSize))
+    }
+
+    private static func parseIconSize(_ rawValue: String) throws -> Int {
+        guard let size = Int(rawValue) else {
+            throw HelperError.invalidParams("--size requires an integer, got '\(rawValue)'")
+        }
+        return size
     }
 }

@@ -551,6 +551,21 @@
   /* ---------------------------------------------------------------------
    * Normalizers
    * ------------------------------------------------------------------- */
+  const MAX_ICON_DATA_URL_LENGTH = 2 * 1024 * 1024;
+  const ICON_DATA_URL_PATTERN = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+  /**
+   * App icons arrive from the main process as base64 PNG data URLs.
+   * Anything else (null, external URLs, malformed payloads) is ignored so the
+   * row can gracefully fall back to the generated letter avatar.
+   */
+  function normalizeWindowIcon(value) {
+    if (typeof value !== 'string') return '';
+    const icon = value.trim();
+    if (!icon || icon.length > MAX_ICON_DATA_URL_LENGTH) return '';
+    return ICON_DATA_URL_PATTERN.test(icon) ? icon : '';
+  }
+
   function normalizeWindow(raw) {
     const rect = raw && typeof raw.rect === 'object' && raw.rect ? raw.rect : {};
     const width = Number(rect.width);
@@ -573,6 +588,7 @@
       pinned: Boolean(raw && raw.pinned),
       pinMode: raw && raw.pinMode === 'overlay' ? 'overlay' : 'native',
       platform: normalizeText(raw && raw.platform, ''),
+      icon: normalizeWindowIcon(raw && raw.icon),
     };
   }
 
@@ -1369,6 +1385,61 @@
     }
   }
 
+  function ensureAvatarImage(entry) {
+    if (entry.avatarImage) return entry.avatarImage;
+    const image = document.createElement('img');
+    image.className = 'win-avatar-img';
+    image.alt = '';
+    image.draggable = false;
+    image.decoding = 'async';
+    image.addEventListener('error', () => {
+      const failedSrc = image.getAttribute('src') || '';
+      if (!failedSrc || entry.iconSrc !== failedSrc) return;
+      entry.iconFailedSrc = failedSrc;
+      entry.iconSrc = '';
+      applyLetterAvatar(entry);
+    });
+    entry.avatarImage = image;
+    return image;
+  }
+
+  function applyLetterAvatar(entry) {
+    const avatar = entry.refs.avatar;
+    if (
+      entry.avatarMode === 'letter' &&
+      avatar.textContent === entry.letter &&
+      !avatar.classList.contains('has-image')
+    ) {
+      return;
+    }
+    entry.avatarMode = 'letter';
+    entry.iconSrc = '';
+    if (entry.avatarImage && entry.avatarImage.parentNode) {
+      entry.avatarImage.parentNode.removeChild(entry.avatarImage);
+    }
+    avatar.className = 'win-avatar avatar-tone-' + (entry.tone >= 0 ? entry.tone : 0);
+    avatar.textContent = entry.letter;
+  }
+
+  function applyImageAvatar(entry, icon) {
+    const avatar = entry.refs.avatar;
+    const image = ensureAvatarImage(entry);
+    if (entry.avatarMode === 'image' && entry.iconSrc === icon && image.parentNode === avatar) {
+      return;
+    }
+    entry.avatarMode = 'image';
+    if (entry.iconFailedSrc && entry.iconFailedSrc !== icon) entry.iconFailedSrc = '';
+    if (entry.iconSrc !== icon) {
+      entry.iconSrc = icon;
+      image.src = icon;
+    }
+    avatar.className = 'win-avatar has-image';
+    if (avatar.firstChild !== image || avatar.childNodes.length !== 1) {
+      while (avatar.firstChild) avatar.removeChild(avatar.firstChild);
+      avatar.appendChild(image);
+    }
+  }
+
   function createWindowRow(win) {
     const node = el('div', { class: 'window-row', role: 'listitem' });
     const avatar = el('div', { class: 'win-avatar', 'aria-hidden': 'true' });
@@ -1430,6 +1501,10 @@
       win: win,
       tone: -1,
       letter: '',
+      avatarMode: '',
+      avatarImage: null,
+      iconSrc: '',
+      iconFailedSrc: '',
     };
 
     pinButton.addEventListener('click', () => togglePin(entry.key));
@@ -1452,11 +1527,15 @@
 
     const letter = avatarLetter(win.app);
     const tone = hashTone((win.app || '') + '|' + (win.process || ''));
-    if (entry.letter !== letter || entry.tone !== tone) {
-      entry.letter = letter;
-      entry.tone = tone;
-      refs.avatar.textContent = letter;
-      refs.avatar.className = 'win-avatar avatar-tone-' + tone;
+    const letterChanged = entry.letter !== letter || entry.tone !== tone;
+    entry.letter = letter;
+    entry.tone = tone;
+    const icon = win.icon || '';
+    if (icon && icon !== entry.iconFailedSrc) {
+      applyImageAvatar(entry, icon);
+    } else {
+      if (!icon) entry.iconFailedSrc = '';
+      if (letterChanged || entry.avatarMode !== 'letter') applyLetterAvatar(entry);
     }
 
     const title = displayWindowTitle(win);

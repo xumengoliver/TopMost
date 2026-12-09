@@ -25,6 +25,29 @@ const Version = "1.0.0"
 // PinModeNative is the only pin mode the Go helper supports.
 const PinModeNative = "native"
 
+// Icon edge length bounds. The requested size is optional (default 64) and is
+// clamped into [MinIconSize, MaxIconSize].
+const (
+	DefaultIconSize = 64
+	MinIconSize     = 16
+	MaxIconSize     = 128
+)
+
+// NormalizeIconSize clamps a requested icon edge length into the supported
+// size range; zero means "not specified" and yields DefaultIconSize.
+func NormalizeIconSize(size int) int {
+	switch {
+	case size == 0:
+		return DefaultIconSize
+	case size < MinIconSize:
+		return MinIconSize
+	case size > MaxIconSize:
+		return MaxIconSize
+	default:
+		return size
+	}
+}
+
 // Session identifiers reported in ping capabilities. Windows has no notion of
 // a session and reports SessionUnknown.
 const (
@@ -42,6 +65,7 @@ const (
 	CodeX11Unavailable     = "x11_unavailable"
 	CodeWaylandUnsupported = "wayland_unsupported"
 	CodeUnsupportedWM      = "unsupported_wm"
+	CodeIconUnavailable    = "icon_unavailable"
 	CodeInternal           = "internal"
 )
 
@@ -138,6 +162,23 @@ type PinParams struct {
 	ID string `json:"id"`
 }
 
+// IconParams is the params object of the icon command.
+type IconParams struct {
+	// ID is the opaque window id returned by list.
+	ID string
+	// Size is the target square edge length in pixels, already clamped into
+	// [MinIconSize, MaxIconSize].
+	Size int
+}
+
+// IconResult is the result of the icon command: the window icon encoded as a
+// square PNG (no data: prefix) plus the size actually rendered.
+type IconResult struct {
+	ID   string `json:"id"`
+	PNG  string `json:"png"`
+	Size int    `json:"size"`
+}
+
 var (
 	// ErrMissingID is returned for requests without an "id" member.
 	ErrMissingID = errors.New(`request is missing "id"`)
@@ -190,6 +231,30 @@ func ParsePinParams(raw json.RawMessage) (PinParams, error) {
 		return params, errors.New(`params is missing "id"`)
 	}
 	return params, nil
+}
+
+// ParseIconParams decodes and validates the params of an icon request. The size
+// is optional (default 64) and clamped into [MinIconSize, MaxIconSize].
+func ParseIconParams(raw json.RawMessage) (IconParams, error) {
+	var wire struct {
+		ID   string `json:"id"`
+		Size *int   `json:"size"`
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return IconParams{}, errors.New(`request is missing "params"`)
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return IconParams{}, fmt.Errorf("invalid params: %w", err)
+	}
+	id := strings.TrimSpace(wire.ID)
+	if id == "" {
+		return IconParams{}, errors.New(`params is missing "id"`)
+	}
+	size := DefaultIconSize
+	if wire.Size != nil {
+		size = NormalizeIconSize(*wire.Size)
+	}
+	return IconParams{ID: id, Size: size}, nil
 }
 
 // Success builds a success response.
