@@ -42,10 +42,11 @@ function normalizeBounds(rect) {
  * until the user drags it away.
  */
 class OverlayManager extends EventEmitter {
-  constructor({ logger = console, inputBridge = null } = {}) {
+  constructor({ logger = console, inputBridge = null, resolveIcon = null } = {}) {
     super();
     this.logger = logger;
     this.inputBridge = inputBridge;
+    this.resolveIcon = typeof resolveIcon === 'function' ? resolveIcon : null;
     this.overlays = new Map(); // target window id -> record
     this.disposed = false;
   }
@@ -70,6 +71,15 @@ class OverlayManager extends EventEmitter {
 
     const source = await this._resolveSource(targetWin);
     const bounds = this._initialBounds(targetWin);
+
+    let icon = null;
+    if (this.resolveIcon) {
+      try {
+        icon = await this.resolveIcon(targetWin);
+      } catch {
+        icon = null;
+      }
+    }
 
     let permission = null;
     if (this.inputBridge?.available) {
@@ -96,7 +106,7 @@ class OverlayManager extends EventEmitter {
       skipTaskbar: true,
       hasShadow: true,
       roundedCorners: true,
-      title: `TopMost · ${targetWin.app || '窗口'}`,
+      title: targetWin.title || targetWin.app || '窗口',
       webPreferences: {
         preload: OVERLAY_PRELOAD,
         contextIsolation: true,
@@ -131,6 +141,7 @@ class OverlayManager extends EventEmitter {
       createdAt: Date.now(),
       interactive: true,
       passThrough: false,
+      icon,
       permission,
       permitted: Boolean(permission?.eventPosting ?? permission?.accessibility),
       lastActivateAt: 0,
@@ -243,16 +254,17 @@ class OverlayManager extends EventEmitter {
       record.win.webContents.send('overlay:state', {
         following: record.following,
         opacity: record.opacity,
-        target: this._targetSummary(record.target),
+        target: this._targetSummary(record.target, record.icon),
       });
     }
   }
 
-  _targetSummary(target) {
+  _targetSummary(target, icon = null) {
     return {
       id: String(target.id),
       title: target.title || '',
       app: target.app || '',
+      icon: icon || null,
       rect: target.rect || { x: 0, y: 0, width: 0, height: 0 },
     };
   }
@@ -261,7 +273,7 @@ class OverlayManager extends EventEmitter {
     const record = this._findByWebContents(webContentsId);
     if (!record) throw Object.assign(new Error('悬浮窗不存在'), { code: 'overlay_not_found' });
     return {
-      target: this._targetSummary(record.target),
+      target: this._targetSummary(record.target, record.icon),
       sourceId: record.sourceId,
       following: record.following,
       opacity: record.opacity,
@@ -434,6 +446,9 @@ class OverlayManager extends EventEmitter {
       }
       const titleChanged = record.target.title !== target.title || record.target.app !== target.app;
       record.target = target;
+      if (titleChanged && !record.win.isDestroyed()) {
+        record.win.setTitle(target.title || target.app || '窗口');
+      }
       if (record.following) {
         this._applyTargetBounds(record, target.rect);
       }

@@ -159,6 +159,8 @@ adapter = {
   `skipTaskbar:true`, `resizable:true`, `minimizable:false`, `fullscreenable:false`,
   `backgroundColor:'#000000'`, `roundedCorners:true`。
 - `win.setAlwaysOnTop(true, 'screen-saver')`、`setVisibleOnAllWorkspaces(true, {visibleOnFullScreen:true})`。
+- 悬浮窗标题与图标和原窗口保持一致：BrowserWindow 标题使用目标窗口标题，工具条显示目标 App 的真实图标
+  与完整窗口标题（`overlay-manager` 通过 Swift helper 的 `icon` 命令取图标）。
 - 默认悬浮窗 bounds = 目标窗口 bounds，且随轮询同步（跟随模式）；用户拖动悬浮窗后进入手动模式，
   不再自动移动（工具条“跟随”按钮可恢复）。
 - 缩放/尺寸变化时保持目标宽高比；视频用 `object-fit: contain`。

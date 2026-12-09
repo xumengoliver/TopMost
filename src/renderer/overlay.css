@@ -87,19 +87,18 @@ body:hover .chrome,
   flex: 1;
 }
 
-.badge {
+.target-icon {
+  width: 17px;
+  height: 17px;
   flex: none;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px;
-  border-radius: 2px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  border-radius: 3px;
+  object-fit: contain;
+  border: 1px solid var(--line-faint);
+  background: var(--surface-2);
+}
+
+.target-icon[hidden] {
+  display: none;
 }
 
 .titles {
@@ -110,19 +109,10 @@ body:hover .chrome,
   line-height: 1.2;
 }
 
-.target-app {
-  font-size: 11.5px;
+.target-title {
+  font-size: 12px;
   font-weight: 600;
   color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 45%;
-}
-
-.target-title {
-  font-size: 10.5px;
-  color: var(--fg-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

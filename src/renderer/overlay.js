@@ -12,7 +12,7 @@
   const followButton = document.getElementById('follow');
   const followLabel = document.getElementById('follow-label');
   const opacityInput = document.getElementById('opacity');
-  const targetApp = document.getElementById('target-app');
+  const targetIcon = document.getElementById('target-icon');
   const targetTitle = document.getElementById('target-title');
   const interactionHint = document.getElementById('interaction-hint');
   const interactionText = document.getElementById('interaction-text');
@@ -46,10 +46,21 @@
     errorLayer.classList.add('is-hidden');
   }
 
-  function setTitle(app, title) {
-    targetApp.textContent = app || '窗口';
-    targetTitle.textContent = title || '';
-    document.title = `TopMost · ${app || '悬浮窗'}`;
+  function setTitle(app, title, icon) {
+    const displayTitle = String(title || '').trim() || String(app || '').trim() || '窗口';
+    targetTitle.textContent = displayTitle;
+    targetTitle.title = [app, title].filter(Boolean).join(' — ');
+    document.title = displayTitle;
+    if (targetIcon) {
+      const value = typeof icon === 'string' && icon.startsWith('data:image/') ? icon : '';
+      if (value) {
+        targetIcon.src = value;
+        targetIcon.hidden = false;
+      } else {
+        targetIcon.removeAttribute('src');
+        targetIcon.hidden = true;
+      }
+    }
   }
 
   function setInteraction(state, errorMessage) {
@@ -309,7 +320,7 @@
     window.overlayApi.onState((state) => {
       if (!state) return;
       if (typeof state.following === 'boolean') setFollowing(state.following);
-      if (state.target) setTitle(state.target.app, state.target.title);
+      if (state.target) setTitle(state.target.app, state.target.title, state.target.icon);
       if (typeof state.opacity === 'number') opacityInput.value = String(Math.round(state.opacity * 100));
     });
   }
@@ -323,7 +334,7 @@
       return;
     }
     initData = result.data;
-    setTitle(initData.target?.app, initData.target?.title);
+    setTitle(initData.target?.app, initData.target?.title, initData.target?.icon);
     setFollowing(initData.following !== false);
     opacityInput.value = String(Math.round((initData.opacity ?? 1) * 100));
     setInteraction(initData.interaction || { available: false, permitted: false, enabled: true });

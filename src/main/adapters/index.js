@@ -13,7 +13,14 @@ async function createAdapter({ platform, nativePaths, logger = console }) {
   if (platform === 'darwin') {
     const swift = createSwiftHelper(nativePaths.macHelper, { logger });
     const inputBridge = new MacInputBridge({ binaryPath: nativePaths.macHelper, logger });
-    const overlayManager = new OverlayManager({ logger, inputBridge });
+    const overlayManager = new OverlayManager({
+      logger,
+      inputBridge,
+      resolveIcon: async (win) => {
+        const payload = await swift.icon({ pid: win.pid, size: 64 });
+        return payload?.png ? `data:image/png;base64,${payload.png}` : null;
+      },
+    });
     const adapter = new DarwinAdapter({ swift, logger, overlayManager, inputBridge });
     adapter.swift = swift;
     adapter.inputBridge = inputBridge;
