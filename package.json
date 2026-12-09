@@ -1,0 +1,26 @@
+{
+  "name": "topmost",
+  "productName": "TopMost",
+  "version": "1.0.0",
+  "description": "跨平台窗口置顶助手 / Cross-platform always-on-top window manager",
+  "main": "src/main/index.js",
+  "author": "TopMost",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "node scripts/run-electron.cjs",
+    "dev": "node scripts/build-native.cjs && node scripts/run-electron.cjs",
+    "build:native": "node scripts/build-native.cjs",
+    "build:native:all": "node scripts/build-native.cjs --for all",
+    "test": "node --test test/",
+    "icons": "python3 scripts/make-icons.py",
+    "pack:dir": "node scripts/build-native.cjs && node scripts/package.cjs --dir",
+    "dist:mac": "node scripts/build-native.cjs --for darwin && node scripts/package.cjs --mac",
+    "dist:win": "node scripts/build-native.cjs --for win32 && node scripts/package.cjs --win",
+    "dist:linux": "node scripts/build-native.cjs --for linux && node scripts/package.cjs --linux"
+  },
+  "devDependencies": {
+    "electron": "45.6.2",
+    "electron-builder": "26.18.0"
+  }
+}

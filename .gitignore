@@ -1,0 +1,9 @@
+node_modules/
+dist/
+native/bin/
+native/helper/helper
+native/helper/helper.exe
+native/macos/.build/
+*.log
+.DS_Store
+src/renderer/.cache/

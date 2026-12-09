@@ -1,0 +1,117 @@
+appId: com.topmost.app
+productName: TopMost
+copyright: Copyright © 2026 TopMost
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - package.json
+  - src/main/**/*
+  - src/preload/**/*
+  - src/renderer/**/*
+  - build/tray*.png
+  - build/icon.png
+  - "!**/*.map"
+  - "!**/node_modules/**"
+
+asar: true
+compression: normal
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/
+
+mac:
+  category: public.app-category.utilities
+  icon: build/icon.icns
+  extraResources:
+    - from: native/bin/macos
+      to: native/macos
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  darkModeSupport: true
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  extendInfo:
+    NSHighResolutionCapable: true
+    NSHumanReadableCopyright: Copyright © 2026 TopMost
+    LSMinimumSystemVersion: "12.0"
+    CFBundleDisplayName: TopMost
+    NSAccessibilityUsageDescription: TopMost 需要辅助功能权限以支持后续的悬浮窗交互能力。
+    NSScreenCaptureUsageDescription: TopMost 需要屏幕录制权限来把您选择的窗口镜像为置顶悬浮窗。
+
+dmg:
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  contents:
+    - x: 140
+      y: 220
+    - x: 400
+      y: 220
+      type: link
+      path: /Applications
+
+win:
+  icon: build/icon.ico
+  extraResources:
+    - from: native/bin/windows-amd64
+      to: native/windows-amd64
+    - from: native/bin/windows-arm64
+      to: native/windows-arm64
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: TopMost
+  uninstallDisplayName: TopMost
+  deleteAppDataOnUninstall: false
+
+portable:
+  artifactName: ${productName}-${version}-${arch}-portable.${ext}
+
+linux:
+  icon: build/icon.png
+  extraResources:
+    - from: native/bin/linux-amd64
+      to: native/linux-amd64
+    - from: native/bin/linux-arm64
+      to: native/linux-arm64
+  category: Utility
+  maintainer: TopMost
+  synopsis: 跨平台窗口置顶助手
+  description: 把任意窗口置顶，并支持按应用/窗口自动置顶（Windows/Linux 原生置顶，macOS 镜像悬浮）。
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  desktop:
+    entry:
+      StartupWMClass: TopMost
+
+appImage:
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+deb:
+  artifactName: ${productName}-${version}-${arch}.${ext}

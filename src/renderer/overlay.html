@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TopMost 悬浮窗</title>
+    <link rel="stylesheet" href="overlay.css" />
+  </head>
+  <body>
+    <div class="stage">
+      <video id="mirror" autoplay playsinline muted></video>
+
+      <div id="loading" class="state-layer">
+        <div class="spinner" aria-hidden="true"></div>
+        <p class="state-title">正在连接窗口画面…</p>
+        <p class="state-hint">首次使用可能需要授予屏幕录制权限</p>
+      </div>
+
+      <div id="error" class="state-layer is-hidden">
+        <div class="state-icon" aria-hidden="true">!</div>
+        <p class="state-title">无法显示窗口画面</p>
+        <p id="error-message" class="state-message"></p>
+        <div class="state-actions">
+          <button id="retry" class="btn btn-primary" type="button">重试</button>
+          <button id="open-settings" class="btn" type="button">打开屏幕录制设置</button>
+          <button id="close-error" class="btn btn-ghost" type="button">关闭悬浮窗</button>
+        </div>
+      </div>
+
+      <header id="chrome" class="chrome" aria-label="悬浮窗工具条">
+        <div class="chrome-drag">
+          <span class="badge">TOP</span>
+          <div class="titles">
+            <span id="target-app" class="target-app"></span>
+            <span id="target-title" class="target-title"></span>
+          </div>
+        </div>
+        <div class="chrome-actions">
+          <button id="follow" class="chip" type="button" title="跟随原窗口位置和大小">
+            <span class="dot"></span><span id="follow-label">跟随中</span>
+          </button>
+          <label class="opacity" title="不透明度">
+            <span class="sr-only">不透明度</span>
+            <input id="opacity" type="range" min="30" max="100" step="5" value="100" />
+          </label>
+          <button id="close" class="icon-btn" type="button" title="关闭悬浮窗" aria-label="关闭悬浮窗">
+            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+              <path d="M3.5 3.5l9 9m0-9l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
+    </div>
+    <script src="overlay.js"></script>
+  </body>
+</html>

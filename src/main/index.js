@@ -1,0 +1,423 @@
+'use strict';
+
+const path = require('node:path');
+const fs = require('node:fs');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Notification,
+  Tray,
+  nativeImage,
+  nativeTheme,
+  shell,
+} = require('electron');
+
+const { ConfigStore } = require('./store');
+const { WindowService } = require('./window-service');
+const { createAdapter } = require('./adapters');
+const { nativePaths } = require('./native/paths');
+const { registerIpc } = require('./ipc');
+const { getPermissionState, screenRecordingStatus } = require('./permissions');
+const { getLaunchAtLogin, setLaunchAtLogin } = require('./autostart');
+
+const PROJECT_ROOT = path.join(__dirname, '..', '..');
+const isMac = process.platform === 'darwin';
+
+const debugPort = process.env.TOPMOST_DEBUG_PORT;
+if (debugPort) app.commandLine.appendSwitch('remote-debugging-port', String(debugPort));
+
+app.setName('TopMost');
+if (process.env.TOPMOST_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.TOPMOST_USER_DATA_DIR));
+}
+if (process.platform === 'win32') app.setAppUserModelId('com.topmost.app');
+
+let mainWindow = null;
+let tray = null;
+let store = null;
+let service = null;
+let adapter = null;
+let overlayManager = null;
+let isQuitting = false;
+let trayHintShown = false;
+let lastScreenStatus = null;
+let bootstrapReady = false;
+
+const logger = {
+  log: (...args) => console.log('[topmost]', ...args),
+  warn: (...args) => console.warn('[topmost]', ...args),
+  error: (...args) => console.error('[topmost]', ...args),
+  debug: (...args) => {
+    if (process.env.TOPMOST_DEBUG) console.debug('[topmost]', ...args);
+  },
+};
+
+process.on('uncaughtException', (error) => logger.error('Uncaught exception:', error));
+process.on('unhandledRejection', (reason) => logger.error('Unhandled rejection:', reason));
+
+function broadcast(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function trayIcon() {
+  const candidates = isMac
+    ? [path.join(PROJECT_ROOT, 'build', 'trayTemplate.png'), path.join(PROJECT_ROOT, 'build', 'trayTemplate@2x.png')]
+    : [path.join(PROJECT_ROOT, 'build', 'tray.png'), path.join(PROJECT_ROOT, 'build', 'tray@2x.png')];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const image = nativeImage.createFromPath(candidate);
+      if (isMac) image.setTemplateImage(true);
+      return image;
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const snapshot = service?.snapshot?.() || { windows: [], stats: { pinned: 0, rules: 0 } };
+  const pinned = snapshot.stats?.pinned || 0;
+  const menu = Menu.buildFromTemplate([
+    { label: '显示 TopMost', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: `已置顶 ${pinned} 个窗口`, enabled: false },
+    { label: `启用规则 ${snapshot.stats?.rules || 0} 条`, enabled: false },
+    { type: 'separator' },
+    {
+      label: '全部取消置顶',
+      enabled: pinned > 0,
+      click: async () => {
+        try {
+          await service.unpinAll();
+        } catch (error) {
+          logger.warn('tray unpin all failed:', error.message);
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '退出 TopMost',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  tray.setToolTip(`TopMost · 已置顶 ${pinned} 个窗口`);
+}
+
+function createTray() {
+  try {
+    tray = new Tray(trayIcon());
+    tray.setToolTip('TopMost');
+    rebuildTrayMenu();
+    tray.on('click', () => showMainWindow());
+  } catch (error) {
+    logger.warn('创建托盘失败:', error.message);
+  }
+}
+
+function effectiveTheme() {
+  const theme = store?.settings?.theme || 'system';
+  if (theme === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+  return theme;
+}
+
+function applyTitleBarOverlay() {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return;
+  const dark = effectiveTheme() === 'dark';
+  try {
+    mainWindow.setTitleBarOverlay({
+      color: dark ? '#0b0d12' : '#f5f7fc',
+      symbolColor: dark ? '#dbe4ff' : '#1b2436',
+      height: 42,
+    });
+  } catch (error) {
+    logger.warn('setTitleBarOverlay failed:', error.message);
+  }
+}
+
+function sendWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  broadcast('topmost:window-state', {
+    maximized: mainWindow.isMaximized(),
+    fullScreen: mainWindow.isFullScreen(),
+  });
+}
+
+function createMainWindow({ hidden = false } = {}) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!hidden) showMainWindow();
+    return mainWindow;
+  }
+
+  const options = {
+    width: 1120,
+    height: 760,
+    minWidth: 900,
+    minHeight: 620,
+    show: false,
+    backgroundColor: '#0b0d12',
+    title: 'TopMost',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'main.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+      devTools: true,
+    },
+  };
+
+  if (isMac) {
+    options.titleBarStyle = 'hiddenInset';
+    options.trafficLightPosition = { x: 18, y: 19 };
+    options.roundedCorners = true;
+  } else if (process.platform === 'win32') {
+    options.titleBarStyle = 'hidden';
+    options.titleBarOverlay = { color: '#0b0d12', symbolColor: '#dbe4ff', height: 42 };
+    options.roundedCorners = true;
+  }
+
+  mainWindow = new BrowserWindow(options);
+  mainWindow.setMenuBarVisibility(false);
+
+  mainWindow.once('ready-to-show', () => {
+    if (!hidden) mainWindow.show();
+    sendWindowState();
+  });
+
+  mainWindow.on('close', (event) => {
+    if (isQuitting) return;
+    if (store?.settings?.closeToTray) {
+      event.preventDefault();
+      mainWindow.hide();
+      if (!trayHintShown && Notification.isSupported()) {
+        trayHintShown = true;
+        const notification = new Notification({
+          title: 'TopMost 仍在后台运行',
+          body: '窗口已最小化到托盘，点击托盘图标可重新打开。',
+          silent: true,
+        });
+        notification.on('click', () => showMainWindow());
+        notification.show();
+      }
+    } else {
+      isQuitting = true;
+      app.quit();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+  mainWindow.on('maximize', sendWindowState);
+  mainWindow.on('unmaximize', sendWindowState);
+  mainWindow.on('enter-full-screen', sendWindowState);
+  mainWindow.on('leave-full-screen', sendWindowState);
+
+  mainWindow.on('focus', () => {
+    checkScreenPermissionChanged();
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    bootstrapReady = true;
+    if (service) broadcast('topmost:snapshot', service.snapshot());
+  });
+
+  if (process.env.TOPMOST_DEVTOOLS === '1') {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  applyTitleBarOverlay();
+  return mainWindow;
+}
+
+async function checkScreenPermissionChanged() {
+  if (!isMac) return;
+  const status = screenRecordingStatus();
+  if (status === lastScreenStatus) return;
+  lastScreenStatus = status;
+  try {
+    const swift = adapter?.platform === 'darwin' ? adapter.swift : null;
+    const permissions = await getPermissionState({ swift });
+    broadcast('topmost:permissions', permissions);
+  } catch (error) {
+    logger.warn('permissions refresh failed:', error.message);
+  }
+}
+
+function buildApplicationMenu() {
+  if (!isMac) {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  const template = [
+    {
+      label: 'TopMost',
+      submenu: [
+        { role: 'about', label: '关于 TopMost' },
+        { type: 'separator' },
+        {
+          label: '设置',
+          accelerator: 'Cmd+,',
+          click: () => showMainWindow(),
+        },
+        { type: 'separator' },
+        { role: 'hide', label: '隐藏 TopMost' },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '显示全部' },
+        { type: 'separator' },
+        { role: 'quit', label: '退出 TopMost' },
+      ],
+    },
+    { role: 'editMenu', label: '编辑' },
+    {
+      label: '显示',
+      submenu: [
+        { label: '显示主窗口', accelerator: 'Cmd+Shift+T', click: () => showMainWindow() },
+        ...(process.env.TOPMOST_DEVTOOLS === '1'
+          ? [{ role: 'toggleDevTools' }, { role: 'reload' }]
+          : []),
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+      ],
+    },
+    { role: 'windowMenu', label: '窗口' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+async function boot() {
+  const configPath = path.join(app.getPath('userData'), 'config.json');
+  store = new ConfigStore(configPath, { logger });
+  await store.load();
+
+  const paths = nativePaths({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    projectRoot: PROJECT_ROOT,
+  });
+
+  adapter = await createAdapter({ platform: process.platform, nativePaths: paths, logger });
+  overlayManager = adapter.overlayManager || null;
+
+  // macOS may not have a screen-recording grant yet; keep the app usable for
+  // enumerating windows and show onboarding instead of failing to start.
+  lastScreenStatus = screenRecordingStatus();
+
+  service = new WindowService({
+    adapter,
+    store,
+    logger,
+    notify: (kind, payload) => {
+      if (!Notification.isSupported()) return;
+      const notification = new Notification({ title: payload.title, body: payload.body, silent: true });
+      notification.on('click', () => showMainWindow());
+      notification.show();
+    },
+  });
+  service.on('snapshot', (snapshot) => {
+    broadcast('topmost:snapshot', snapshot);
+    rebuildTrayMenu();
+  });
+
+  store.onChange((data) => {
+    broadcast('topmost:rules', data.rules);
+    broadcast('topmost:settings', data.settings);
+    applyTitleBarOverlay();
+  });
+
+  nativeTheme.on('updated', () => {
+    applyTitleBarOverlay();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('topmost:theme', { theme: effectiveTheme() });
+    }
+  });
+
+  const { broadcastPermissions } = registerIpc({
+    app,
+    store,
+    service,
+    adapter,
+    getMainWindow: () => mainWindow,
+    broadcast,
+    logger,
+    configPath,
+  });
+
+  buildApplicationMenu();
+  const startHidden = process.argv.includes('--hidden');
+
+  // Start the poller before opening the window so the first bootstrap already
+  // contains a populated window list (and startup auto-pin has begun).
+  await service.start();
+
+  createMainWindow({ hidden: startHidden });
+  createTray();
+
+  // Keep the OS login item in sync with the persisted setting on packaged builds.
+  if (app.isPackaged && store.settings.launchAtLogin) {
+    try {
+      const enabled = await getLaunchAtLogin(app);
+      if (!enabled) await setLaunchAtLogin(app, true);
+    } catch (error) {
+      logger.warn('sync launch at login failed:', error.message);
+    }
+  }
+
+  await broadcastPermissions();
+  rebuildTrayMenu();
+
+  app.on('activate', () => showMainWindow());
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showMainWindow());
+
+  app.whenReady().then(boot).catch((error) => {
+    logger.error('启动失败:', error);
+    createMainWindow();
+    createTray();
+  });
+
+  app.on('window-all-closed', () => {
+    // Keep running in the tray: window pinning continues in the background.
+    if (isQuitting) app.quit();
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    if (overlayManager) overlayManager.disposeAll();
+    service?.stop().catch((error) => logger.warn('stop service failed:', error.message));
+  });
+}
+
+module.exports = { broadcast };
