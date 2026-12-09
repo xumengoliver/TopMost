@@ -8,12 +8,13 @@ const { normalizeWindow } = require('../window-info');
  * mirrored always-on-top overlay windows.
  */
 class DarwinAdapter extends require('node:events').EventEmitter {
-  constructor({ swift, logger = console, overlayManager = null }) {
+  constructor({ swift, logger = console, overlayManager = null, inputBridge = null }) {
     super();
     this.platform = 'darwin';
     this.swift = swift;
     this.logger = logger;
-    this.overlayManager = overlayManager || new OverlayManager({ logger });
+    this.inputBridge = inputBridge;
+    this.overlayManager = overlayManager || new OverlayManager({ logger, inputBridge });
     this.available = false;
     this.lastError = null;
     this.helperVersion = null;
@@ -82,6 +83,7 @@ class DarwinAdapter extends require('node:events').EventEmitter {
 
   async dispose() {
     this.overlayManager.disposeAll();
+    this.inputBridge?.dispose();
     this.available = false;
   }
 }

@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('topmost', {
     unpin: (id) => call('windows:unpin', id),
     pinAll: () => call('windows:pin-all'),
     unpinAll: () => call('windows:unpin-all'),
+    pinForeground: () => call('windows:pin-foreground'),
   },
 
   rules: {
@@ -55,6 +56,7 @@ contextBridge.exposeInMainWorld('topmost', {
     requestScreen: () => call('permissions:request-screen'),
     openScreenSettings: () => call('permissions:open-screen-settings'),
     openAccessibilitySettings: () => call('permissions:open-accessibility-settings'),
+    requestAccessibility: () => call('permissions:request-accessibility'),
   },
 
   launchAtLogin: {

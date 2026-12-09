@@ -7,9 +7,9 @@
 - 只使用系统框架（AppKit / CoreGraphics / ApplicationServices），无第三方依赖、无 SwiftPM。
 - 产物：`native/bin/macos/topmost-mac`，universal binary（arm64 + x86_64），
   `minOS 12.0`，ad-hoc 签名。`native/bin/` 已被 `.gitignore` 忽略。
-- macOS 没有公开 API 可以把**别的进程**的窗口置顶，所以本 helper 只做「枚举 + 图标 + 权限」；
-  置顶由 Electron 侧的镜像悬浮窗实现。因此输出里的 `pinned` 恒为 `false`，
-  `pinMode` 恒为 `"overlay"`。
+- macOS 没有公开 API 可以把**别的进程**的窗口置顶，所以本 helper 只做「枚举 + 图标 +
+  权限 + 输入注入」；置顶由 Electron 侧的镜像悬浮窗实现。因此 `list` 输出里的 `pinned`
+  恒为 `false`，`pinMode` 恒为 `"overlay"`。
 
 ## 构建
 
@@ -55,15 +55,18 @@ codesign -dv native/bin/macos/topmost-mac       # Signature=adhoc
 ```bash
 topmost-mac list [--exclude-pid=<pid> ...]
 topmost-mac icon --pid=<pid> [--size=64]
+topmost-mac input                    # 长驻 NDJSON 输入注入服务（见下）
 topmost-mac permissions
 topmost-mac request-screen-capture
 topmost-mac request-accessibility
 topmost-mac version
+topmost-mac selftest                 # 内部诊断（keymap / 事件创建 / raise 匹配）
 ```
 
-所有命令向 stdout 输出**恰好一行** JSON，诊断信息只写 stderr；成功退出码 0，失败退出码 1，
-失败格式为 `{"ok":false,"error":{"code":"...","message":"..."}}`
-（错误码沿用 Go helper 的词汇：`unknown_command` / `invalid_params` / `icon_unavailable` / `internal`）。
+所有一次性命令向 stdout 输出**恰好一行** JSON，诊断信息只写 stderr；成功退出码 0，
+失败退出码 1，失败格式为 `{"ok":false,"error":{"code":"...","message":"..."}}`
+（错误码沿用 Go helper 的词汇：`unknown_command` / `invalid_params` / `icon_unavailable` /
+`internal`）。`input` 是长驻服务，协议见下一节。
 
 ### `list`
 
@@ -120,6 +123,132 @@ topmost-mac icon --pid=<pid> [--size=64]
   Electron 可直接把 `png` 拼成 `data:image/png;base64,<png>` 作为 `img.src`。
 - 读取 app 图标**不需要**屏幕录制/辅助功能权限（图标来自 app bundle 文件）。
 
+### `input`（长驻输入注入服务）
+
+置顶的悬浮窗只是镜像，用户对它的点击、滚动、键盘输入必须转发给被置顶的原始窗口。
+Electron 主进程只 spawn **一次**本服务，通过 stdin/stdout NDJSON 持续通信：
+
+```bash
+topmost-mac input
+```
+
+- **生命周期**：无参数启动，长驻；收到 `quit` 或 stdin EOF 后退出（退出码 0）。
+- **协议**：stdin 每行一个 JSON 请求，stdout 每行一个 JSON 响应，stderr 只写日志。
+  请求：`{"id":1,"cmd":"...","params":{...}}`；响应与 Go helper 一致：
+  - 成功：`{"id":1,"ok":true,"result":{...}}`
+  - 失败：`{"id":1,"ok":false,"error":{"code":"...","message":"..."}}`
+- `id` 原样回显（数字/字符串/null 均可）；非法 JSON、缺 `id`、缺 `cmd` 也会回一行
+  error（id 不可得时为 `null`）；空行忽略；请求严格**串行**处理、逐条立即 flush。
+- 需要 **辅助功能（Accessibility / 事件投递）** 权限：无权限时 `mouse`、`key`、`raise`
+  返回 `accessibility_required`（不崩溃、不静默假成功）。`ping`、`permissions`、
+  `activate` 不需要权限。
+- 坐标：全局屏幕坐标点（左上原点），与 `list` 的 `rect` 同一空间；支持浮点。
+- 权限结果在注入器内缓存 500ms（`CGPreflightPostEventAccess` 每次约 3.5–5ms，
+  `AXIsProcessTrusted` 约 1–10ms），保证单事件延迟 < 5ms；`ping`/`permissions`
+  始终返回实时值，`request-accessibility` 会清空缓存。
+
+| cmd | params | 成功 result | 说明 |
+| --- | --- | --- | --- |
+| `ping` | – | `{"platform":"darwin","version":"1.0.0","accessibility":bool}` | |
+| `permissions` | – | `{"accessibility":bool,"eventPosting":bool}` | `accessibility`=`AXIsProcessTrusted()`；`eventPosting`=`CGPreflightPostEventAccess()` |
+| `request-accessibility` | – | `{"granted":bool,"accessibility":bool,"eventPosting":bool}` | `CGRequestPostEventAccess()` 触发系统授权提示；之后用户需到系统设置手动开启 |
+| `mouse` | `pid,type,clickCount?,x?,y?,deltaX?,deltaY?` | `{"pid":..,"type":".."}` | 见下；`scroll` 不需要 x/y，其余类型必填 x/y |
+| `key` | `pid,code,key?,down,shift?,control?,alt?,meta?,repeat?` | `{"pid":..,"code":"..","down":..}` | 见下 |
+| `activate` | `pid` | `{"pid":..,"activated":bool}` | `NSRunningApplication.activate(options:[.activateIgnoringOtherApps])`，无需权限 |
+| `raise` | `pid,x,y,width,height` | `{"pid":..,"frame":{...}}` | Accessibility API，见下 |
+| `quit` | – | `{}` | 响应后进程退出码 0；stdin EOF 同样退出 0 |
+
+#### `mouse`
+
+`type`：`move` | `down` | `up` | `rightDown` | `rightUp` | `middleDown` | `middleUp` | `scroll`。
+
+- `x`/`y`：全局屏幕坐标（浮点），应指向目标窗口内的位置；除 `scroll` 外必填。
+  `scroll` 可选，Electron 转发滚轮时只传 delta（见下）。
+- `clickCount`：可选，默认 1；按下/抬起写入 `kCGMouseEventClickState`。
+- **按压状态由服务内部跟踪**：`down`/`rightDown`/`middleDown` 会维护该 pid 的按键栈，
+  按住期间收到的 `move` 自动投递 `leftMouseDragged` / `rightMouseDragged` /
+  `otherMouseDragged`，因此 Electron 只需转发 pointerdown/pointermove/pointerup，
+  目标的拖拽（拖动窗口、框选文本等）即可正常工作；`up`/`rightUp`/`middleUp` 弹出对应按键。
+- `scroll`：`deltaX`/`deltaY` 采用 **DOM `WheelEvent` 语义**（正值 = 向下/向右滚动），
+  helper 内部取反后用 `kCGScrollEventUnitPixel` 写入 CGEvent（CGEvent 正值 = 向上/向左），
+  因此 Electron 可以直接转发 `event.deltaY/deltaX`；小数 delta 取整为 0 时按方向保留 1px。
+  滚轮的 location 优先用请求里的 x/y，其次用该 pid 最近一次指针位置，再缺省为 CGEvent
+  默认的当前指针位置（保证滚轮落在镜像对应的窗口区域内）。
+- 实现：`CGEvent(mouseEventSource:mouseType:mouseCursorPosition:mouseButton:)` 创建，
+  `CGEvent.postToPid(pid)` 投递（Swift 中 `CGEventPostToPid` 的替代 API，行为相同）。
+
+#### `key`
+
+- `code`：DOM `KeyboardEvent.code`（按 US 物理布局映射到 macOS virtual keycode），覆盖
+  字母、数字、标点、Enter/Escape/Tab/Space/Backspace/Delete/Insert、方向键、
+  Home/End/PageUp/PageDown、F1–F12、修饰键与数字键盘（共 100 条映射）。
+  未知 code → `unsupported_key`（在权限检查之前返回，便于调试）。
+- `key`：可选，DOM `KeyboardEvent.key`；无 command/control 的单字符会写入
+  `kCGEventUnicodeString`，保证目标窗口拿到正确文本（非 US 布局也适用）。
+- `down`：必填 bool；`shift`/`control`/`alt`/`meta` 可选（映射为 CGEventFlags）；
+  `repeat` 可选（`kCGKeyboardEventAutorepeat`）。
+- 实现：`CGEvent(keyboardEventSource:virtualKey:keyDown:)` + `CGEvent.postToPid(pid)`。
+
+#### `raise`
+
+Electron 在转发鼠标前调用 `activate` + `raise`，确保输入命中镜像对应的那个窗口：
+
+- 用 `AXUIElementCreateApplication(pid)` + `kAXWindowsAttribute` 枚举目标 app 的窗口，
+  读取每个窗口的 `kAXPositionAttribute`/`kAXSizeAttribute`，选择与请求
+  `x/y/width/height`（即悬浮窗 bounds ≈ 原窗口 bounds）**最接近**的窗口（L1 距离）。
+- 对该窗口执行 `kAXRaiseAction`，并尝试设置 `kAXMainAttribute`、`kAXFocusedAttribute`
+  以及 app 的 `kAXFocusedWindowAttribute`（设置失败不算错误，raise 已生效）。
+- 成功返回匹配到的 `frame`；无 Accessibility 权限 → `accessibility_required`；
+  目标 app 没有可读窗口/取不到 frame → `window_not_found`。
+- 相同 pid + frame（±1pt）的结果缓存 250ms，避免每个鼠标事件都做 AX 往返；
+  AX messaging timeout 为 0.5s，窗口扫描总预算约 1.5s，目标 app 卡死时也能在
+  Electron 的 2.5s `raiseWindow` 超时内返回结果或 `window_not_found`。
+
+#### 错误码
+
+| code | 含义 |
+| --- | --- |
+| `invalid_params` | JSON/参数缺失或类型错误（含未知 mouse type） |
+| `unknown_command` | 未知 `cmd` |
+| `accessibility_required` | 需要辅助功能/事件投递权限（`mouse`/`key`/`raise`） |
+| `unsupported_key` | 未知 DOM `KeyboardEvent.code` |
+| `process_not_found` | pid 不存在或不是运行中的 app（`mouse`/`key`/`activate`/`raise`） |
+| `window_not_found` | `raise` 找不到目标 app 的可读窗口 |
+| `internal` | 事件创建失败等内部错误 |
+
+#### 性能 / 线程模型
+
+- 长驻进程只 spawn 一次；请求串行处理，无跨线程共享可变状态（仅两个 500ms TCC 缓存、
+  一个 250ms raise 结果缓存与指针/按键跟踪表，均只在服务主线程访问）。
+- 事件路径 ≈ 缓存权限查询（~0.01µs）+ 进程存活检查（~1µs）+ CGEvent 创建 + 同步
+  `CGEvent.postToPid`，远低于 5ms 目标；无权限时立即返回 `accessibility_required`
+  （首次 TCC 查询 ~3.5ms 只发生一次）。
+- `activate` 约 1ms；`raise` 缓存命中时几乎为零成本，未命中 1–10ms（含 AX 往返）。
+- 调试：`TOPMOST_INPUT_DEBUG=1` 时把启动/退出日志写 stderr；默认 stderr 完全静默，
+  stdout 永远只有协议 JSON。
+
+#### 示例
+
+```text
+$ topmost-mac input
+{"id":1,"cmd":"ping"}
+{"id":1,"ok":true,"result":{"platform":"darwin","version":"1.0.0","accessibility":false}}
+{"id":2,"cmd":"permissions"}
+{"id":2,"ok":true,"result":{"accessibility":false,"eventPosting":false}}
+{"id":3,"cmd":"mouse","params":{"pid":97989,"x":100.5,"y":200,"type":"down","clickCount":1}}
+{"id":3,"ok":false,"error":{"code":"accessibility_required","message":"posting mouse/keyboard events requires Accessibility permission; ..."}}
+{"id":4,"cmd":"quit"}
+{"id":4,"ok":true,"result":{}}
+```
+
+### `selftest`（内部诊断）
+
+`topmost-mac selftest` 输出一行 JSON 诊断（`ok` 为总体结果，全部通过 exit 0），用于在
+**无 Accessibility 权限**的环境里验证：DOM code → virtual keycode 映射（73 个必需键位
+全覆盖 + 21 个抽查值）、8 种鼠标事件 + 滚轮 CGEvent 创建、按住按键时 `move` → drag 事件
+升级、键盘事件 flags/unicode/repeat、raise 窗口匹配算法，以及事件创建/权限缓存耗时基准。
+该命令不属于 Electron 协议。
+
 ### `permissions`
 
 ```json
@@ -148,14 +277,16 @@ topmost-mac icon --pid=<pid> [--size=64]
 | 权限 | 是否必需 | 用途 |
 | --- | --- | --- |
 | 屏幕录制（Screen Recording） | 是 | 读取窗口标题（否则 `title` 为空）以及 Electron `desktopCapturer` 抓取目标窗口画面 |
-| 辅助功能（Accessibility） | 否 | 当前镜像悬浮方案不需要；仅为诊断/将来尝试原生置顶而暴露 |
+| 辅助功能（Accessibility） | 仅悬浮窗输入时需要 | `input` 服务的 `mouse`/`key` 事件注入与 `raise`（Accessibility API）；未授权时输入转发返回 `accessibility_required`，悬浮窗仍可查看但不能操作原窗口 |
 
 - 生产环境授权对象是 **TopMost 应用本身**（Electron 主进程），不是单独给 helper 授权：
   由 Electron 启动时，TCC 会把子进程归属到父应用；在「系统设置 → 隐私与安全性 →
-  屏幕录制」中勾选 TopMost 即可。
+  屏幕录制 / 辅助功能」中勾选 TopMost 即可。`input` 服务长驻进程每 500ms 会重新查询
+  权限（缓存刷新），用户在系统设置里授权后无需重启 helper 即可开始注入事件。
 - 直接在终端里手动运行 `topmost-mac` 时，TCC 归属的是终端/宿主进程——所以终端已有
-  屏幕录制权限时，helper 手动运行也能读到标题。
+  屏幕录制/辅助功能权限时，helper 手动运行也能正常读标题、注入事件。
 - 本 helper 是 ad-hoc 签名（无 Developer ID），且每次 rebuild 的 cdhash 都会变化，
   所以开发期间系统可能反复要求重新授权；正式打包由 electron-builder 对 app 签名后，
   授权状态才稳定。
-- 不要试图用本 helper 修改 TCC 数据库或绕过权限：`request-*` 只是触发系统标准提示。
+- 不要试图用本 helper 修改 TCC 数据库或绕过权限：`request-*` / `input` 的
+  `request-accessibility` 只是触发系统标准提示。

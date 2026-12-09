@@ -286,6 +286,14 @@ class WindowService extends EventEmitter {
   }
 
   /** Pin every currently unpinned window (used by "全部置顶" in the UI). */
+  /** Pin the topmost non-pinned ordinary window (list order is front-to-back). */
+  async pinForegroundWindow() {
+    const win = this.windows.find((item) => !item.pinned) || null;
+    if (!win) throw Object.assign(new Error('没有可置顶的窗口'), { code: 'window_not_found' });
+    await this.pinWindow(win.id);
+    return win;
+  }
+
   async pinAll() {
     for (const win of this.windows) {
       if (win.pinned) continue;

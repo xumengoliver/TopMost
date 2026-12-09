@@ -8,6 +8,7 @@ const {
   Menu,
   Notification,
   Tray,
+  globalShortcut,
   nativeImage,
   nativeTheme,
   shell,
@@ -43,6 +44,8 @@ let isQuitting = false;
 let trayHintShown = false;
 let lastScreenStatus = null;
 let bootstrapReady = false;
+const PIN_FOREGROUND_ACCELERATOR = 'CommandOrControl+Alt+P';
+const EXIT_OPERATION_ACCELERATOR = 'CommandOrControl+Alt+O';
 
 const logger = {
   log: (...args) => console.log('[topmost]', ...args),
@@ -97,6 +100,18 @@ function rebuildTrayMenu() {
     { label: `启用规则 ${snapshot.stats?.rules || 0} 条`, enabled: false },
     { type: 'separator' },
     {
+      label: `置顶当前窗口 (${isMac ? '⌘⌥P' : 'Ctrl+Alt+P'})`,
+      click: () => {
+        pinForegroundWindow().catch((error) => logger.warn('pin foreground failed:', error.message));
+      },
+    },
+    {
+      label: `退出操作模式 (${isMac ? '⌘⌥O' : 'Ctrl+Alt+O'})`,
+      click: () => {
+        exitOperationMode();
+      },
+    },
+    {
       label: '全部取消置顶',
       enabled: pinned > 0,
       click: async () => {
@@ -142,8 +157,8 @@ function applyTitleBarOverlay() {
   const dark = effectiveTheme() === 'dark';
   try {
     mainWindow.setTitleBarOverlay({
-      color: dark ? '#0b0d12' : '#f5f7fc',
-      symbolColor: dark ? '#dbe4ff' : '#1b2436',
+      color: dark ? '#0A0B0C' : '#F3F3EF',
+      symbolColor: dark ? '#ECEDEA' : '#15171A',
       height: 42,
     });
   } catch (error) {
@@ -171,7 +186,7 @@ function createMainWindow({ hidden = false } = {}) {
     minWidth: 900,
     minHeight: 620,
     show: false,
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#0A0B0C',
     title: 'TopMost',
     autoHideMenuBar: true,
     webPreferences: {
@@ -262,7 +277,8 @@ async function checkScreenPermissionChanged() {
   lastScreenStatus = status;
   try {
     const swift = adapter?.platform === 'darwin' ? adapter.swift : null;
-    const permissions = await getPermissionState({ swift });
+    const inputBridge = adapter?.platform === 'darwin' ? adapter.inputBridge : null;
+    const permissions = await getPermissionState({ swift, inputBridge });
     broadcast('topmost:permissions', permissions);
   } catch (error) {
     logger.warn('permissions refresh failed:', error.message);
@@ -310,6 +326,49 @@ function buildApplicationMenu() {
     { role: 'windowMenu', label: '窗口' },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+async function pinForegroundWindow() {
+  try {
+    const win = await service.pinForegroundWindow();
+    const title = win.title ? `${win.app} — ${win.title}` : win.app;
+    broadcast('topmost:toast', { type: 'success', message: `已置顶：${title}` });
+    if ((!mainWindow || !mainWindow.isVisible() || !mainWindow.isFocused()) && Notification.isSupported()) {
+      const notification = new Notification({ title: 'TopMost', body: `已置顶：${title}`, silent: true });
+      notification.on('click', () => showMainWindow());
+      notification.show();
+    }
+    return win;
+  } catch (error) {
+    broadcast('topmost:toast', { type: 'error', message: error.message || '置顶当前窗口失败' });
+    throw error;
+  }
+}
+
+function exitOperationMode() {
+  const changed = overlayManager?.turnOffPassThroughAll?.() || 0;
+  if (changed > 0) {
+    broadcast('topmost:toast', { type: 'success', message: '已退出操作模式，悬浮窗恢复镜像交互。' });
+  } else {
+    broadcast('topmost:toast', { type: 'info', message: '当前没有处于操作模式的悬浮窗。' });
+  }
+  rebuildTrayMenu();
+}
+
+function registerGlobalShortcuts() {
+  try {
+    const registered = globalShortcut.register(PIN_FOREGROUND_ACCELERATOR, () => {
+      pinForegroundWindow().catch((error) => logger.warn('shortcut pin failed:', error.message));
+    });
+    if (!registered) logger.warn(`全局快捷键注册失败（可能被其他应用占用）：${PIN_FOREGROUND_ACCELERATOR}`);
+    else logger.log(`全局快捷键已注册：${PIN_FOREGROUND_ACCELERATOR}`);
+
+    const exitRegistered = globalShortcut.register(EXIT_OPERATION_ACCELERATOR, () => exitOperationMode());
+    if (!exitRegistered) logger.warn(`全局快捷键注册失败（可能被其他应用占用）：${EXIT_OPERATION_ACCELERATOR}`);
+    else logger.log(`全局快捷键已注册：${EXIT_OPERATION_ACCELERATOR}`);
+  } catch (error) {
+    logger.warn('register global shortcut failed:', error.message);
+  }
 }
 
 async function boot() {
@@ -391,6 +450,7 @@ async function boot() {
   }
 
   await broadcastPermissions();
+  registerGlobalShortcuts();
   rebuildTrayMenu();
 
   app.on('activate', () => showMainWindow());
@@ -415,6 +475,11 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // ignore
+    }
     if (overlayManager) overlayManager.disposeAll();
     service?.stop().catch((error) => logger.warn('stop service failed:', error.message));
   });

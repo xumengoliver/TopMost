@@ -49,13 +49,24 @@ function registerIpc({
 
   const permissionsSnapshot = async () => {
     const swift = adapter?.platform === 'darwin' ? adapter.swift : null;
-    const permissions = await getPermissionState({ swift });
+    const inputBridge = adapter?.platform === 'darwin' ? adapter.inputBridge : null;
+    const permissions = await getPermissionState({ swift, inputBridge });
     return {
       ...permissions,
       overlay: Boolean(adapter?.capabilities?.overlay),
       nativePin: Boolean(adapter?.capabilities?.nativePin),
+      interaction: Boolean(adapter?.capabilities?.overlay && inputBridge?.available),
     };
   };
+
+  overlayManager?.on('interaction-permission-required', () => {
+    broadcast('topmost:toast', {
+      type: 'error',
+      message: '操作悬浮窗需要 macOS 辅助功能权限，请在权限设置中授权后重试。',
+      title: '需要辅助功能权限',
+    });
+    broadcastPermissions().catch(() => {});
+  });
 
   const broadcastPermissions = async () => {
     try {
@@ -142,6 +153,11 @@ function registerIpc({
 
   ipcMain.handle('windows:unpin-all', wrap(logger, async () => service.unpinAll()));
 
+  ipcMain.handle('windows:pin-foreground', wrap(logger, async () => {
+    const win = await service.pinForegroundWindow();
+    return { window: { app: win.app, title: win.title, id: win.id }, snapshot: service.snapshot() };
+  }));
+
   ipcMain.handle('rules:list', wrap(logger, async () => store.rules));
 
   ipcMain.handle('rules:add', wrap(logger, async (_event, input) => {
@@ -193,6 +209,17 @@ function registerIpc({
     return true;
   }));
 
+  ipcMain.handle('permissions:request-accessibility', wrap(logger, async () => {
+    const bridge = adapter?.platform === 'darwin' ? adapter.inputBridge : null;
+    if (!bridge?.available) {
+      throw Object.assign(new Error('当前平台不需要此权限'), { code: 'unsupported' });
+    }
+    await bridge.requestAccessibility();
+    const snapshot = await permissionsSnapshot();
+    broadcast('topmost:permissions', snapshot);
+    return snapshot;
+  }));
+
   ipcMain.handle('window:minimize', wrap(logger, async () => {
     getMainWindow()?.minimize();
     return true;
@@ -221,6 +248,40 @@ function registerIpc({
   ipcMain.handle('overlay:init', wrap(logger, async (event) => {
     if (!overlayManager) throw Object.assign(new Error('当前平台不支持悬浮窗'), { code: 'unsupported' });
     return overlayManager.initPayloadFor(event.sender.id);
+  }));
+
+  listen(logger, 'overlay:pointer', (event, payload) => {
+    overlayManager?.forwardPointer(event.sender.id, payload);
+  });
+
+  listen(logger, 'overlay:set-interactive', (event, enabled) => {
+    overlayManager?.setInteractive(event.sender.id, Boolean(enabled));
+  });
+
+  ipcMain.handle('overlay:set-pass-through', wrap(logger, async (event, enabled) => {
+    if (!overlayManager) throw Object.assign(new Error('当前平台不支持悬浮窗'), { code: 'unsupported' });
+    return overlayManager.setPassThrough(event.sender.id, Boolean(enabled));
+  }));
+
+  overlayManager?.on('pass-through', ({ enabled, target }) => {
+    broadcast('topmost:toast', {
+      type: enabled ? 'info' : 'success',
+      title: enabled ? '操作模式已开启' : '已退出操作模式',
+      message: enabled
+        ? `现在可以直接用鼠标和键盘操作「${target?.app || '原窗口'}」；按快捷键退出操作模式。`
+        : '悬浮窗恢复为普通镜像模式。',
+    });
+  });
+
+  listen(logger, 'overlay:open-accessibility-settings', () => {
+    openAccessibilitySettings();
+  });
+
+  ipcMain.handle('overlay:request-accessibility', wrap(logger, async (event) => {
+    if (!overlayManager) throw Object.assign(new Error('当前平台不支持悬浮窗'), { code: 'unsupported' });
+    const state = await overlayManager.requestAccessibility(event.sender.id);
+    broadcast('topmost:permissions', await permissionsSnapshot());
+    return state;
   }));
 
   listen(logger, 'overlay:ready', (event) => {

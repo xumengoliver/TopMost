@@ -15,9 +15,11 @@ enum TopMostCLI {
     usage: topmost-mac <command> [options]
       list [--exclude-pid=<pid> ...]   list on-screen windows (front-to-back z-order)
       icon --pid=<pid> [--size=<n>]    render the app icon for a pid as base64 PNG (default 64, clamp 16..128)
+      input                            long-running NDJSON input-injection service (stdin -> stdout)
       permissions                      report accessibility / screen-recording permission
       request-screen-capture           trigger the screen-recording authorization prompt
       request-accessibility            trigger the accessibility authorization prompt
+      selftest                         internal diagnostics: keymap / event creation / raise matcher
       version                          print the helper version
     """
 
@@ -35,6 +37,12 @@ enum TopMostCLI {
             case "icon":
                 let options = try parseIconOptions(rest)
                 return runIcon(pid: options.pid, requestedSize: options.size)
+            case "input":
+                try requireNoArguments(rest)
+                return InputService.run()
+            case "selftest":
+                try requireNoArguments(rest)
+                return InputSelftest.run()
             case "permissions":
                 try requireNoArguments(rest)
                 HelperOutput.success([

@@ -21,6 +21,7 @@ await topmost.windows.pin(id)        // -> snapshot
 await topmost.windows.unpin(id)      // -> snapshot
 await topmost.windows.pinAll()       // -> snapshot
 await topmost.windows.unpinAll()     // -> snapshot
+await topmost.windows.pinForeground()// -> {window, snapshot}（置顶当前最前面的窗口）
 await topmost.rules.list()           // -> Rule[]
 await topmost.rules.add(input)       // -> Rule
 await topmost.rules.update(id, patch)// -> Rule
@@ -32,6 +33,7 @@ await topmost.permissions.get()                // -> Permissions
 await topmost.permissions.requestScreen()      // -> Permissions（可能返回 error）
 await topmost.permissions.openScreenSettings()
 await topmost.permissions.openAccessibilitySettings()
+await topmost.permissions.requestAccessibility()   // 请求 macOS 辅助功能/事件投递权限
 await topmost.launchAtLogin.get() / set(enabled)
 await topmost.quit()
 await topmost.openConfigDir()
@@ -91,10 +93,13 @@ type Settings = {
 
 type Permissions = {
   screenRecording: 'granted'|'denied'|'not-determined'|'restricted'|'unknown';
-  accessibility: boolean | null;
+  accessibility: boolean | null;      // 兼容字段：等价于 eventPosting
+  eventPosting: boolean | null;       // 是否可向其他进程注入鼠标/键盘事件
+  windowControl: boolean | null;      // 是否可 raise 目标窗口
   platform: string;
   overlay: boolean;
   nativePin: boolean;
+  interaction: boolean;               // 该平台是否支持悬浮窗内操作转发
 };
 
 type Bootstrap = {

@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld('overlayApi', {
   ready: () => ipcRenderer.send('overlay:ready'),
   close: () => ipcRenderer.send('overlay:close'),
   setFollowing: (following) => ipcRenderer.send('overlay:set-following', Boolean(following)),
+  pointer: (payload) => ipcRenderer.send('overlay:pointer', payload),
+  setInteractive: (enabled) => ipcRenderer.send('overlay:set-interactive', Boolean(enabled)),
+  setPassThrough: (enabled) => call('overlay:set-pass-through', Boolean(enabled)),
+  requestAccessibility: () => call('overlay:request-accessibility'),
+  openAccessibilitySettings: () => ipcRenderer.send('overlay:open-accessibility-settings'),
   setOpacity: (opacity) => call('overlay:set-opacity', opacity),
   openScreenSettings: () => ipcRenderer.send('overlay:open-screen-settings'),
   reportError: (message, code = 'capture_failed') => ipcRenderer.send('overlay:error', { message: String(message), code }),
@@ -25,5 +30,11 @@ contextBridge.exposeInMainWorld('overlayApi', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('overlay:state', listener);
     return () => ipcRenderer.removeListener('overlay:state', listener);
+  },
+  onInteraction: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('overlay:interaction', listener);
+    return () => ipcRenderer.removeListener('overlay:interaction', listener);
   },
 });

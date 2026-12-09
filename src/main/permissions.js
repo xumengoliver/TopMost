@@ -47,10 +47,12 @@ async function requestScreenRecordingAccess() {
   return { status: screenRecordingStatus(), prompted: before !== screenRecordingStatus() };
 }
 
-async function getPermissionState({ swift = null } = {}) {
+async function getPermissionState({ swift = null, inputBridge = null } = {}) {
   const state = {
     screenRecording: screenRecordingStatus(),
     accessibility: null,
+    eventPosting: null,
+    windowControl: null,
     platform: process.platform,
   };
   if (process.platform === 'darwin' && swift) {
@@ -59,6 +61,17 @@ async function getPermissionState({ swift = null } = {}) {
       state.accessibility = permissions.accessibility;
     } catch {
       state.accessibility = null;
+    }
+  }
+  if (process.platform === 'darwin' && inputBridge?.available) {
+    try {
+      const permissions = await inputBridge.permissions();
+      state.eventPosting = Boolean(permissions.eventPosting ?? permissions.accessibility);
+      state.windowControl = Boolean(permissions.accessibility ?? state.eventPosting);
+      state.accessibility = state.eventPosting;
+    } catch {
+      state.eventPosting = null;
+      state.windowControl = null;
     }
   }
   return state;

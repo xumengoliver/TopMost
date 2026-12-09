@@ -22,6 +22,9 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
 
 - **一键置顶 / 取消置顶**：列出当前所有可见窗口，搜索、过滤、点击即置顶。
 - **真实应用图标**：Windows/Linux 提取窗口/程序图标，macOS 读取 App 图标；取不到时自动回退字母头像。
+- **全局快捷键**：`⌘⌥P`（Windows/Linux 为 `Ctrl+Alt+P`）直接置顶当前最前面的窗口——可以先把窗口操作/设置好，再一键置顶。
+- **macOS 悬浮窗可操作**：授权辅助功能后，点击悬浮窗工具栏的「操作」进入操作模式——悬浮窗变为鼠标穿透，原窗口被激活并置于其下，鼠标、键盘、滚轮和输入法直接作用于原程序；按 `⌘⌥O`（Windows/Linux `Ctrl+Alt+O`）退出操作模式。
+- **先操作、再置顶**：先把窗口设置/播放/登录好，再按 `⌘⌥P` / `Ctrl+Alt+P` 直接置顶当前最前面的窗口；不需要提前置顶。
 - **自动置顶规则**：按「应用名 / 窗口标题 / 可执行路径 / Bundle ID」组合匹配；窗口一出现就自动置顶。
 - **启动即恢复**：规则持久化在本地，TopMost 启动后自动扫描并把命中的窗口置顶。
 - **多窗口支持**：同一应用的不同窗口可独立置顶；每条规则按顺序匹配。
@@ -39,15 +42,17 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
 
 从 [Releases](../../releases) 下载对应平台的安装包：
 
-- **macOS 12+**：`TopMost-1.0.0-arm64.dmg`（Apple Silicon）或 `TopMost-1.0.0-x64.dmg`（Intel）；
+- **macOS 12+**：`TopMost-1.1.0-arm64.dmg`（Apple Silicon）或 `TopMost-1.1.0-x64.dmg`（Intel）；
   也可以用对应的 `-mac.zip` 绿色包。
   - 未签名版本首次打开：右键 → 打开；或在终端执行
     `xattr -dr com.apple.quarantine "/Applications/TopMost.app"`。
   - 首次置顶窗口时，按引导在 **系统设置 → 隐私与安全性 → 屏幕录制** 中勾选 TopMost，并重启应用。
-- **Windows 10/11 x64**：`TopMost-1.0.0-x64-nsis.exe` 安装版，或 `TopMost-1.0.0-x64-portable.exe`
-  绿色版；也可以解压 `TopMost-1.0.0-x64-windows-portable.zip` 直接运行 `TopMost.exe`。
-- **Linux x64**：`TopMost-1.0.0-x64.AppImage`（推荐）或 `.deb`；也可以解压
-  `TopMost-1.0.0-x64-linux-portable.zip` 运行 `topmost`。
+  - 如需在悬浮窗中直接操作原窗口，再授予 **辅助功能** 权限（系统设置 → 隐私与安全性 → 辅助功能，
+    勾选 `TopMost`（部分构建中显示为 `topmost-mac`））；未授权时悬浮窗为只读镜像。
+- **Windows 10/11 x64**：`TopMost-1.1.0-x64-nsis.exe` 安装版，或 `TopMost-1.1.0-x64-portable.exe`
+  绿色版；也可以解压 `TopMost-1.1.0-x64-windows-portable.zip` 直接运行 `TopMost.exe`。
+- **Linux x64**：`TopMost-1.1.0-x64.AppImage`（推荐）或 `.deb`；也可以解压
+  `TopMost-1.1.0-x64-linux-portable.zip` 运行 `topmost`。
   - Wayland 会话下系统不允许第三方应用强制置顶其他窗口，请切换到 X11 会话（登录界面选择
     "Ubuntu on Xorg" / "Plasma (X11)"）后使用。
 
@@ -61,7 +66,11 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
    - 在窗口行点击 **启动时自动置顶**，或到「自动置顶」页新建规则；
    - 填写应用名（如 `WeChat`）和/或窗口标题关键字（如 `产品群`），保存并启用。
 3. 关闭主窗口后 TopMost 最小化到托盘；托盘菜单可查看已置顶数量、全部取消置顶、退出。
-4. macOS 首次使用请授予屏幕录制权限；未授权时界面会显示引导。
+4. 需要「先操作、后置顶」时：正常操作目标窗口，设置好后按 `⌘⌥P` / `Ctrl+Alt+P`，
+   TopMost 会直接置顶当前最前面的窗口，也可点击工具栏「置顶当前」。
+5. 需要操作已置顶的 macOS 悬浮窗时：点击悬浮窗工具条上的「操作」；进入操作模式后直接点击/输入，
+   原窗口会接收到原生事件。按 `⌘⌥O` 或托盘菜单「退出操作模式」返回普通镜像。
+6. macOS 首次使用请授予屏幕录制权限；如需操作置顶窗口，再授予辅助功能权限。
 
 ## 从源码构建
 
@@ -130,7 +139,7 @@ test/                     node:test 单元测试
 
 | 平台 | 构建 | 运行时验证 |
 | --- | --- | --- |
-| macOS arm64 | ✅ DMG / ZIP（本机打包） | ✅ 窗口枚举、镜像悬浮、规则自动置顶、权限引导、托盘；已在打包后的 App 上实测 |
+| macOS arm64 | ✅ DMG / ZIP（本机打包） | ✅ 窗口枚举、镜像悬浮、规则自动置顶、权限引导、托盘；已在打包后的 App 上实测。辅助功能事件注入（键盘输入）已实测；悬浮窗「操作模式」的鼠标穿透需授权后实机确认 |
 | macOS x64 | ✅ DMG / ZIP（交叉打包，Swift helper universal） | ⏳ 未在 Intel 实机测试 |
 | Linux x64 | ✅ 绿色包（交叉打包） | ✅ Go helper 通过 Xvfb + Openbox + 真实 X11 窗口的 E2E（置顶层级、解除、z-order 等 19 项断言）；Wayland 降级路径已测 |
 | Windows x64 | ✅ 绿色包 / 安装包（CI 构建） | ⚠️ Helper 已交叉编译 + 单测；尚未在 Windows 实机运行（GUI/置顶逻辑基于标准 Win32 API） |
@@ -145,8 +154,9 @@ test/integration/run-linux-docker.sh      # Linux X11 E2E（需要 Docker）
 
 ## 已知限制
 
-- **macOS**：置顶为镜像悬浮窗（系统限制），不是真正改变目标窗口层级；第一版悬浮窗是展示型，
-  鼠标/键盘操作仍在原窗口进行（悬浮窗不转发输入），DRM/受保护内容可能无法捕获。
+- **macOS**：置顶为镜像悬浮窗（系统限制），不是真正改变目标窗口层级；悬浮窗交互需要辅助功能授权，
+  未授权时只读。操作模式是「鼠标穿透 + 激活原窗口」，悬浮窗不再接收鼠标事件，需用 `⌘⌥O`/托盘退出；
+  DRM/受保护内容可能无法捕获。
 - **Linux Wayland**：协议层面不支持第三方强制置顶，请使用 X11 会话。XWayland 应用可能部分可用。
 - 窗口以管理员权限运行时（Windows UIPI），普通权限的 TopMost 无法向其发送置顶操作；
   请以相同权限运行 TopMost。

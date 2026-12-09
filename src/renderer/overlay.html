@@ -31,6 +31,12 @@
         </div>
       </div>
 
+      <div id="interaction-hint" class="interaction-hint is-hidden" role="status">
+        <span class="interaction-dot" aria-hidden="true"></span>
+        <span id="interaction-text" class="interaction-text">镜像只读</span>
+        <button id="interaction-enable" class="btn btn-primary btn-tiny" type="button">启用操作</button>
+      </div>
+
       <header id="chrome" class="chrome" aria-label="悬浮窗工具条">
         <div class="chrome-drag">
           <span class="badge">TOP</span>
@@ -40,6 +46,7 @@
           </div>
         </div>
         <div class="chrome-actions">
+          <button id="operate" class="chip chip--operate" type="button" title="进入操作模式：鼠标和键盘直接作用于原窗口">操作</button>
           <button id="follow" class="chip" type="button" title="跟随原窗口位置和大小">
             <span class="dot"></span><span id="follow-label">跟随中</span>
           </button>

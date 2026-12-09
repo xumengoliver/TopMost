@@ -261,6 +261,10 @@
               </button>
             </div>
             <div class="toolbar-spacer"></div>
+            <button class="btn btn-secondary btn-pin-foreground" type="button" id="btnPinForeground" data-tip="置顶当前最前面的窗口（⌘⌥P）">
+              <svg class="ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pin"></use></svg>
+              <span class="btn-label">置顶当前</span>
+            </button>
             <button class="btn btn-secondary" type="button" id="btnRefresh">
               <svg class="ico" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-refresh"></use></svg>
               <span class="btn-label">刷新</span>
@@ -558,12 +562,13 @@
               </div>
               <div class="setting-row">
                 <div class="setting-text">
-                  <span class="setting-label">辅助功能</span>
-                  <p class="setting-desc">用于读取窗口坐标、尺寸等辅助信息，帮助镜像悬浮窗跟随目标窗口。</p>
+                  <span class="setting-label">辅助功能（操作悬浮窗）</span>
+                  <p class="setting-desc">用于把悬浮窗中的鼠标、键盘与滚轮操作转发给原窗口；未授权时悬浮窗仍是只读镜像。</p>
                 </div>
                 <div class="setting-control setting-control--stack">
                   <span class="status-pill" id="permAccessibilityStatus">检测中</span>
                   <div class="inline-actions">
+                    <button class="btn btn-primary btn-sm" type="button" id="btnRequestAccessibility">请求权限</button>
                     <button class="btn btn-secondary btn-sm" type="button" id="btnOpenAccessibilitySettings">
                       <svg class="ico" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-external"></use></svg>
                       <span class="btn-label">系统设置</span>
@@ -652,6 +657,20 @@
           </div>
         </section>
       </main>
+      <footer class="statusbar" id="statusbar" aria-label="运行状态">
+        <div class="statusbar-left">
+          <span class="statusbar-dot" id="statusDot" aria-hidden="true"></span>
+          <span class="statusbar-state" id="statusState">连接中</span>
+          <span class="statusbar-sep" aria-hidden="true"></span>
+          <span class="statusbar-counts" id="statusCounts">—</span>
+        </div>
+        <div class="statusbar-right">
+          <span class="statusbar-shortcut" id="statusShortcut">⌘⌥P 置顶当前</span>
+          <span class="statusbar-sep" aria-hidden="true"></span>
+          <span class="statusbar-sync" id="statusSync">尚未同步</span>
+          <span class="statusbar-platform" id="statusPlatform">macOS</span>
+        </div>
+      </footer>
     </div>
   </div>
 

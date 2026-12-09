@@ -364,8 +364,15 @@
       'chipCountUnpinned',
       'btnRefresh',
       'btnUnpinAll',
+      'btnPinForeground',
       'windowsBanners',
       'permissionSlot',
+      'statusDot',
+      'statusState',
+      'statusCounts',
+      'statusSync',
+      'statusPlatform',
+      'statusShortcut',
       'windowsSkeleton',
       'windowsScroll',
       'pinnedGroup',
@@ -403,6 +410,7 @@
       'btnOpenScreenSettings',
       'permAccessibilityStatus',
       'btnOpenAccessibilitySettings',
+      'btnRequestAccessibility',
       'btnRefreshPermissions',
       'permissionsNote',
       'configPath',
@@ -476,6 +484,7 @@
 
   let activeModal = null;
   let saveStateTimer = null;
+  let selectedWindowKey = null;
   let anonymousId = 0;
 
   /* ---------------------------------------------------------------------
@@ -663,12 +672,16 @@
     const source = raw && typeof raw === 'object' ? raw : {};
     let accessibility = null;
     if (typeof source.accessibility === 'boolean') accessibility = source.accessibility;
+    let eventPosting = null;
+    if (typeof source.eventPosting === 'boolean') eventPosting = source.eventPosting;
     return {
       screenRecording: normalizePermission(source.screenRecording),
       accessibility: accessibility,
+      eventPosting: eventPosting,
       platform: normalizeText(source.platform, platform || 'unknown'),
       overlay: Boolean(source.overlay),
       nativePin: Boolean(source.nativePin),
+      interaction: Boolean(source.interaction),
     };
   }
 
@@ -1173,6 +1186,7 @@
     if (!state.ready) return;
     renderHeader();
     renderSidebarStatus();
+    updateStatusBar();
     renderNav();
     renderWindows();
   }
@@ -1281,6 +1295,68 @@
       return 'Linux · 原生置顶';
     }
     return '未知平台';
+  }
+
+  function updateStatusBar() {
+    if (!dom.statusState) return;
+    const snapshot = state.snapshot || {};
+    const stats = snapshot.stats || {};
+    const platformLabel =
+      state.platform === 'darwin' ? 'macOS' : state.platform === 'win32' ? 'Windows' : state.platform === 'linux' ? 'Linux' : '—';
+    setText(dom.statusPlatform, platformLabel);
+    setText(dom.statusShortcut, state.platform === 'darwin' ? '⌘⌥P 置顶当前' : 'Ctrl+Alt+P 置顶当前');
+    const total = Number(stats.total) || 0;
+    const pinned = Number(stats.pinned) || 0;
+    const rules = Number(stats.rules) || 0;
+    setText(dom.statusCounts, total + ' 窗口 · ' + pinned + ' 置顶 · ' + rules + ' 规则');
+    if (snapshot.error) {
+      setText(dom.statusState, '同步异常');
+      if (dom.statusDot) dom.statusDot.classList.add('is-error');
+      setText(dom.statusSync, '请检查权限或刷新');
+      return;
+    }
+    setText(dom.statusState, '监听中');
+    if (dom.statusDot) dom.statusDot.classList.remove('is-error');
+    if (snapshot.lastUpdatedAt) {
+      const date = new Date(snapshot.lastUpdatedAt);
+      const time = Number.isNaN(date.getTime())
+        ? '刚刚'
+        : date.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setText(dom.statusSync, '同步 ' + time);
+    } else {
+      setText(dom.statusSync, '尚未同步');
+    }
+  }
+
+  function syncWindowSelection() {
+    if (!dom.windowsScroll) return;
+    const rows = Array.from(dom.windowsScroll.querySelectorAll('.window-row'));
+    const target = rows.find((row) => row.dataset.windowKey === selectedWindowKey) || null;
+    for (const row of rows) row.classList.toggle('is-selected', row === target);
+    if (!target) selectedWindowKey = null;
+  }
+
+  function moveWindowSelection(delta) {
+    if (!dom.windowsScroll) return;
+    const rows = Array.from(dom.windowsScroll.querySelectorAll('.window-row'));
+    if (!rows.length) return;
+    let index = rows.findIndex((row) => row.dataset.windowKey === selectedWindowKey);
+    if (index === -1) index = delta > 0 ? 0 : rows.length - 1;
+    else index = Math.max(0, Math.min(rows.length - 1, index + delta));
+    selectedWindowKey = rows[index].dataset.windowKey || null;
+    syncWindowSelection();
+    rows[index].scrollIntoView({ block: 'nearest' });
+  }
+
+  function clearWindowSelection() {
+    selectedWindowKey = null;
+    syncWindowSelection();
+  }
+
+  function isEditableElement(target) {
+    if (!target || !(target instanceof Element)) return false;
+    if (target.isContentEditable) return true;
+    return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
   }
 
   function renderSidebarStatus() {
@@ -1538,6 +1614,7 @@
       if (letterChanged || entry.avatarMode !== 'letter') applyLetterAvatar(entry);
     }
 
+    entry.node.dataset.windowKey = entry.key;
     const title = displayWindowTitle(win);
     setText(refs.title, title);
     if (refs.title.title !== title) refs.title.title = title;
@@ -1652,6 +1729,7 @@
     setHidden(dom.unpinnedGroup, unpinnedVisible.length === 0);
     setText(dom.pinnedGroupCount, String(pinnedVisible.length));
     setText(dom.unpinnedGroupCount, String(unpinnedVisible.length));
+    syncWindowSelection();
   }
 
   function updateWindowsEmpty() {
@@ -1907,6 +1985,29 @@
       state.windowActions.delete(key);
       const current = rowCache.get(key);
       if (current) syncWindowRowActions(current);
+    }
+  }
+
+  async function pinForegroundWindow() {
+    if (!state.ready || state.refreshing) return;
+    state.refreshing = true;
+    updateToolbarState();
+    try {
+      const result = await invoke((api) => api.windows.pinForeground());
+      if (result && result.snapshot) applySnapshot(result.snapshot);
+      const win = result && result.window;
+      showToast({
+        type: 'success',
+        title: '已置顶当前窗口',
+        message: win ? (win.title ? win.app + ' — ' + win.title : win.app) : '',
+      });
+      announce('已置顶当前窗口');
+    } catch (error) {
+      showErrorToast(error, '置顶当前窗口失败');
+    } finally {
+      state.refreshing = false;
+      updateToolbarState();
+      updateHeaderMeta();
     }
   }
 
@@ -2525,9 +2626,10 @@
     const busy = state.permissionsBusy;
     setStatusPill(dom.permScreenStatus, screenStatusInfo(permissions.screenRecording));
 
-    if (permissions.accessibility === true) {
+    const accessibilityGranted = permissions.eventPosting ?? permissions.accessibility;
+    if (accessibilityGranted === true) {
       setStatusPill(dom.permAccessibilityStatus, { label: '已授权', tone: 'ok' });
-    } else if (permissions.accessibility === false) {
+    } else if (accessibilityGranted === false) {
       setStatusPill(dom.permAccessibilityStatus, { label: '未授权', tone: 'warn' });
     } else {
       setStatusPill(dom.permAccessibilityStatus, { label: '未检测', tone: 'neutral' });
@@ -2541,6 +2643,11 @@
     }
     if (dom.btnOpenScreenSettings) dom.btnOpenScreenSettings.disabled = busy;
     if (dom.btnOpenAccessibilitySettings) dom.btnOpenAccessibilitySettings.disabled = busy;
+    if (dom.btnRequestAccessibility) {
+      setHidden(dom.btnRequestAccessibility, accessibilityGranted === true);
+      dom.btnRequestAccessibility.disabled = busy;
+      setText(dom.btnRequestAccessibility, busy ? '请求中…' : '请求权限');
+    }
     if (dom.btnRefreshPermissions) dom.btnRefreshPermissions.disabled = busy;
 
     setText(
@@ -2667,6 +2774,42 @@
       } catch (_refreshError) {
         /* ignore refresh failure */
       }
+    } finally {
+      state.permissionsBusy = false;
+      summaryCache.permission = '';
+      renderPermissionCard();
+      syncSettingsUI();
+    }
+  }
+
+  async function requestAccessibilityPermission() {
+    if (!state.ready || state.permissionsBusy) return;
+    state.permissionsBusy = true;
+    syncSettingsUI();
+    try {
+      const permissions = await invoke((api) => api.permissions.requestAccessibility());
+      setPermissions(permissions);
+      const granted = permissions.eventPosting ?? permissions.accessibility;
+      if (granted === true) {
+        showToast({
+          type: 'success',
+          title: '辅助功能已授权',
+          message: '现在可以直接在置顶的镜像悬浮窗中操作原窗口。',
+        });
+      } else {
+        showToast({
+          type: 'info',
+          title: '需要手动授权',
+          message: '请在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 TopMost / topmost-mac，然后回到 TopMost 重新点击「请求权限」。',
+        });
+        try {
+          await invoke((api) => api.permissions.openAccessibilitySettings());
+        } catch (_error) {
+          /* ignore */
+        }
+      }
+    } catch (error) {
+      showErrorToast(error, '请求辅助功能权限失败');
     } finally {
       state.permissionsBusy = false;
       summaryCache.permission = '';
@@ -2972,6 +3115,7 @@
 
     if (dom.btnRefresh) dom.btnRefresh.addEventListener('click', refreshWindows);
     if (dom.btnUnpinAll) dom.btnUnpinAll.addEventListener('click', unpinAllWindows);
+    if (dom.btnPinForeground) dom.btnPinForeground.addEventListener('click', pinForegroundWindow);
 
     if (dom.windowsEmptyPrimary) {
       dom.windowsEmptyPrimary.addEventListener('click', () => {
@@ -3028,6 +3172,9 @@
     if (dom.btnOpenAccessibilitySettings) {
       dom.btnOpenAccessibilitySettings.addEventListener('click', openAccessibilitySettings);
     }
+    if (dom.btnRequestAccessibility) {
+      dom.btnRequestAccessibility.addEventListener('click', requestAccessibilityPermission);
+    }
     if (dom.btnRefreshPermissions) {
       dom.btnRefreshPermissions.addEventListener('click', refreshPermissions);
     }
@@ -3076,6 +3223,12 @@
         target.tagName === 'SELECT' ||
         target.isContentEditable);
 
+    if (meta && (key === 'r' || key === 'R') && !event.altKey) {
+      if (state.page !== 'windows' || activeModal) return;
+      event.preventDefault();
+      refreshWindows();
+      return;
+    }
     if (meta && (key === 'f' || key === 'F')) {
       if (state.page !== 'windows') setPage('windows');
       if (dom.searchInput) {
@@ -3105,7 +3258,18 @@
         dom.searchInput.blur();
         return;
       }
+      clearWindowSelection();
       if (state.page !== 'windows') setPage('windows');
+      return;
+    }
+    if (state.page === 'windows' && !editing && (key === 'ArrowDown' || key === 'ArrowUp')) {
+      event.preventDefault();
+      moveWindowSelection(key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (state.page === 'windows' && !editing && key === 'Enter' && selectedWindowKey) {
+      event.preventDefault();
+      togglePin(selectedWindowKey);
       return;
     }
     if (key === '/' && !editing && !meta) {

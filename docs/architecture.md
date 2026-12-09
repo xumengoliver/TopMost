@@ -166,6 +166,19 @@ adapter = {
 - 屏幕录制权限：`systemPreferences.getMediaAccessStatus('screen')`；未授权时 UI 给出引导按钮。
 - 权限引导 URL：`x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture`。
 
+## macOS 悬浮窗交互
+
+- 悬浮窗初始化时向 Swift helper 查询辅助功能/事件投递权限；未授权时显示「只读」提示，可一键请求授权。
+- **操作模式（鼠标穿透）**：用户点击悬浮窗工具条「操作」后，悬浮窗 `setIgnoreMouseEvents(true)`
+  变为鼠标穿透，同时通过 `topmost-mac input` 激活目标 app 并用 Accessibility API raise 对应窗口；
+  目标窗口位于悬浮窗下方、其他普通窗口之上，因此 macOS 会把真实的鼠标/滚轮/键盘/输入法事件直接投递给
+  原程序（无需合成事件，输入法、快捷键、拖拽都完整可用）。
+- 退出：全局快捷键 `CommandOrControl+Alt+O` 或托盘菜单「退出操作模式」，悬浮窗恢复可交互镜像。
+- 另保留 `before-input-event` 键盘转发与 `CGEventPostToPid` 注入能力，作为工具/兼容路径；
+  macOS 上跨进程鼠标坐标注入在窗口被遮挡时不可靠，因此默认走原生穿透方案。
+- 快捷键：主进程注册全局 `CommandOrControl+Alt+P`，直接置顶当前前台窗口；托盘菜单提供同一入口。
+- 该能力依赖 macOS「辅助功能」权限，未授权时不影响镜像展示与置顶。
+
 ## 安全 / 隐私
 
 - 所有数据仅保存在本机 `userData/config.json`。

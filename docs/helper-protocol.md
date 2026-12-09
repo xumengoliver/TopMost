@@ -237,6 +237,44 @@ topmost-mac version
   `NSWorkspace.shared.icon(forFile: executableURL.path)`；图标等比缩放到透明方形画布，编码 PNG。
 - 取不到图标（进程不存在/无 bundle/无图标）→ `{"ok":false,"error":{"code":"icon_unavailable",...}}`，exit 1。
 
+### `input`（常驻输入注入服务）
+
+```
+topmost-mac input
+```
+
+stdin 读 NDJSON 请求，stdout 写 NDJSON 响应（与 Go helper 相同的 envelope 格式），
+Electron 主进程在 macOS 上只 spawn 一次，用于把镜像悬浮窗上的操作转发给目标窗口。
+
+```json
+{"id":1,"cmd":"ping"}
+{"id":2,"cmd":"permissions"}
+{"id":3,"cmd":"request-accessibility"}
+{"id":4,"cmd":"mouse","params":{"pid":123,"x":100.5,"y":220.0,"type":"down","clickCount":1}}
+{"id":5,"cmd":"key","params":{"pid":123,"code":"KeyA","key":"a","down":true,"shift":false,"control":false,"alt":false,"meta":false}}
+{"id":6,"cmd":"raise","params":{"pid":123,"x":100,"y":80,"width":800,"height":600}}
+{"id":7,"cmd":"quit"}
+```
+
+命令：
+
+- `ping` → `{"platform":"darwin","version":"1.0.0","accessibility":bool}`
+- `permissions` → `{"accessibility":bool,"eventPosting":bool}`（`CGPreflightPostEventAccess`）
+- `request-accessibility` → 触发系统授权请求，返回请求后的权限状态
+- `mouse`：`type` 为 `move/down/up/rightDown/rightUp/middleDown/middleUp/scroll`；
+  `x/y` 为全局屏幕坐标（CGWindow 坐标系），`scroll` 使用 `deltaX/deltaY`（像素单位）；
+  按压状态由服务内部跟踪，`move` 时自动投递 drag 事件。通过 `CGEventPostToPid` 投递。
+- `key`：DOM `KeyboardEvent.code` 映射到 macOS virtual keycode；带 `shift/control/alt/meta` flags；
+  无 command/control 的单字符同时设置 Unicode string。未知 key 返回 `unsupported_key`。
+- `raise`：用 Accessibility API 找到 pid 下 frame 匹配的窗口并 raise/focus，保证鼠标事件落到镜像对应的窗口。
+- `quit`：退出。
+
+权限：`mouse` / `key` / `raise` 需要 macOS **辅助功能 / 事件投递** 权限；未授权时返回错误码
+`accessibility_required`，绝不崩溃或静默假成功。`permissions`/`request-accessibility` 不需要预先授权。
+
+> 产品默认交互路径是「操作模式」：Electron 将悬浮窗设为鼠标穿透，调用 `activate` + `raise` 让原窗口
+> 处于悬浮窗下方，由 macOS 原生投递鼠标/键盘/输入法事件，而不是依赖跨进程 `mouse` 注入。
+
 ### 构建
 
 - Swift 源码放在 `native/macos/`，不引入第三方依赖，只用 AppKit / CoreGraphics / ApplicationServices。

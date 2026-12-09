@@ -42,9 +42,10 @@ function normalizeBounds(rect) {
  * until the user drags it away.
  */
 class OverlayManager extends EventEmitter {
-  constructor({ logger = console } = {}) {
+  constructor({ logger = console, inputBridge = null } = {}) {
     super();
     this.logger = logger;
+    this.inputBridge = inputBridge;
     this.overlays = new Map(); // target window id -> record
     this.disposed = false;
   }
@@ -69,6 +70,15 @@ class OverlayManager extends EventEmitter {
 
     const source = await this._resolveSource(targetWin);
     const bounds = this._initialBounds(targetWin);
+
+    let permission = null;
+    if (this.inputBridge?.available) {
+      try {
+        permission = await this.inputBridge.permissions();
+      } catch {
+        permission = null;
+      }
+    }
 
     const win = new BrowserWindow({
       ...bounds,
@@ -119,6 +129,13 @@ class OverlayManager extends EventEmitter {
       expectedBounds: bounds,
       programmaticUntil: 0,
       createdAt: Date.now(),
+      interactive: true,
+      passThrough: false,
+      permission,
+      permitted: Boolean(permission?.eventPosting ?? permission?.accessibility),
+      lastActivateAt: 0,
+      activationInFlight: null,
+      inputErrorNotified: false,
     };
     this.overlays.set(id, record);
 
@@ -134,6 +151,7 @@ class OverlayManager extends EventEmitter {
     win.webContents.on('render-process-gone', (_event, details) => {
       this.logger.warn?.('[overlay] renderer gone:', details?.reason);
     });
+    win.webContents.on('before-input-event', (event, input) => this._onOverlayKey(record, event, input));
 
     const query = new URLSearchParams({
       targetId: id,
@@ -249,8 +267,81 @@ class OverlayManager extends EventEmitter {
       opacity: record.opacity,
       platform: process.platform,
       screenPermission: this._screenPermission(),
+      interaction: this._interactionState(record),
       appVersion: require('../../package.json').version,
     };
+  }
+
+  _interactionState(record) {
+    return {
+      available: Boolean(this.inputBridge?.available),
+      permitted: Boolean(record?.permitted),
+      enabled: record?.interactive !== false,
+      passThrough: Boolean(record?.passThrough),
+    };
+  }
+
+  _sendInteractionState(record) {
+    if (!record || record.win.isDestroyed()) return;
+    record.win.webContents.send('overlay:interaction', this._interactionState(record));
+  }
+
+  setInteractive(webContentsId, enabled) {
+    const record = this._findByWebContents(webContentsId);
+    if (!record) return;
+    record.interactive = Boolean(enabled);
+    this._sendInteractionState(record);
+  }
+
+  /**
+   * Operation mode: the overlay stays visible but becomes click-through, the
+   * target app is activated/raised so macOS delivers real mouse + keyboard
+   * input natively (IME and all shortcuts work). Exit via global shortcut.
+   */
+  async setPassThrough(webContentsId, enabled) {
+    const record = this._findByWebContents(webContentsId);
+    if (!record) throw Object.assign(new Error('悬浮窗不存在'), { code: 'overlay_not_found' });
+    record.passThrough = Boolean(enabled);
+    if (record.passThrough) {
+      record.following = true;
+      this._applyTargetBounds(record, record.target.rect);
+      record.win.setIgnoreMouseEvents(true);
+      this._sendState(record);
+      await this._ensureTargetFront(record);
+      if (!record.permitted && this.inputBridge?.available) {
+        try {
+          const permissions = await this.inputBridge.permissions();
+          record.permission = permissions;
+          record.permitted = Boolean(permissions?.eventPosting ?? permissions?.accessibility);
+        } catch {
+          // keep previous permission state
+        }
+      }
+      this.emit('pass-through', { enabled: true, targetId: record.id, target: record.target });
+    } else {
+      record.win.setIgnoreMouseEvents(false);
+      this.emit('pass-through', { enabled: false, targetId: record.id, target: record.target });
+    }
+    this._sendInteractionState(record);
+    return this._interactionState(record);
+  }
+
+  turnOffPassThroughAll() {
+    let changed = 0;
+    for (const record of this.overlays.values()) {
+      if (!record.passThrough) continue;
+      record.passThrough = false;
+      record.win.setIgnoreMouseEvents(false);
+      this._sendInteractionState(record);
+      this.emit('pass-through', { enabled: false, targetId: record.id, target: record.target });
+      changed++;
+    }
+    return changed;
+  }
+
+  hasPassThrough() {
+    for (const record of this.overlays.values()) if (record.passThrough) return true;
+    return false;
   }
 
   _findByWebContents(webContentsId) {
@@ -376,6 +467,138 @@ class OverlayManager extends EventEmitter {
   }
 
   static screenSettingsUrl = PATTERN_SCREEN_SETTINGS;
+
+  async requestAccessibility(webContentsId) {
+    const record = this._findByWebContents(webContentsId);
+    if (!record) throw Object.assign(new Error('悬浮窗不存在'), { code: 'overlay_not_found' });
+    if (!this.inputBridge?.available) {
+      throw Object.assign(new Error('当前安装缺少输入组件'), { code: 'interaction_unavailable' });
+    }
+    const requested = await this.inputBridge.requestAccessibility();
+    let permissions = requested;
+    try {
+      permissions = await this.inputBridge.permissions();
+    } catch {
+      // keep the request result
+    }
+    record.permission = permissions;
+    record.permitted = Boolean(permissions?.eventPosting ?? permissions?.accessibility ?? requested?.eventPosting);
+    this._sendInteractionState(record);
+    return { ...this._interactionState(record), permission: permissions };
+  }
+
+  _handleInputError(record, error) {
+    if (!record || !error) return;
+    if (error.code === 'accessibility_required') {
+      record.permitted = false;
+      this._sendInteractionState(record);
+      if (!record.inputErrorNotified) {
+        record.inputErrorNotified = true;
+        this.emit('interaction-permission-required', { targetId: record.id });
+      }
+      return;
+    }
+    this.logger.warn?.('[overlay] input forwarding failed:', error.message);
+  }
+
+  async _ensureTargetFront(record) {
+    if (!record || !this.inputBridge?.available) return;
+    if (record.activationInFlight) return record.activationInFlight;
+    const now = Date.now();
+    if (now - record.lastActivateAt < 500) return;
+    record.lastActivateAt = now;
+    const rect = record.target?.rect || { x: 0, y: 0, width: 0, height: 0 };
+    record.activationInFlight = (async () => {
+      try {
+        // Activation is what moves keyboard focus to the target app; the AX
+        // raise additionally brings the matching window to the front.
+        await this.inputBridge.activate(record.target.pid).catch((error) => {
+          if (error.code !== 'accessibility_required') this._handleInputError(record, error);
+        });
+        if (typeof this.inputBridge.raiseWindow === 'function') {
+          await this.inputBridge.raiseWindow({
+            pid: record.target.pid,
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+          }).catch((error) => {
+            if (error.code !== 'accessibility_required') this._handleInputError(record, error);
+          });
+        }
+      } finally {
+        record.activationInFlight = null;
+      }
+    })();
+    return record.activationInFlight;
+  }
+
+  _onOverlayKey(record, event, input) {
+    if (!record || record.passThrough || !record.interactive || !this.inputBridge?.available) return;
+    if (input.type !== 'keyDown' && input.type !== 'keyUp') return;
+    const code = input.code;
+    if (!code) return;
+    if (/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code)) return;
+    event.preventDefault();
+    if (input.type === 'keyDown') this._ensureTargetFront(record).catch(() => {});
+    this.inputBridge
+      .key({
+        pid: record.target.pid,
+        code,
+        key: typeof input.key === 'string' ? input.key : '',
+        down: input.type === 'keyDown',
+        shift: Boolean(input.shift),
+        control: Boolean(input.control),
+        alt: Boolean(input.alt),
+        meta: Boolean(input.meta),
+        repeat: Boolean(input.isAutoRepeat),
+      })
+      .catch((error) => this._handleInputError(record, error));
+  }
+
+  forwardPointer(webContentsId, payload) {
+    const record = this._findByWebContents(webContentsId);
+    if (!record || record.win.isDestroyed() || record.interactive === false) return;
+    // Pass-through mode receives no overlay pointer events; and direct mouse
+    // injection is unreliable on macOS, so coordinate forwarding is disabled.
+    return;
+    if (!this.inputBridge?.available) return;
+    const rect = record.target?.rect || {};
+    if (!(rect.width > 0 && rect.height > 0)) return;
+    const pid = record.target.pid;
+    const type = String(payload?.type || '');
+    const send = (params) => {
+      this.inputBridge.mouse(params).catch((error) => this._handleInputError(record, error));
+    };
+
+    if (type === 'scroll') {
+      const deltaY = clamp(Number(payload.deltaY) || 0, -2000, 2000);
+      const deltaX = clamp(Number(payload.deltaX) || 0, -2000, 2000);
+      if (!deltaY && !deltaX) return;
+      send({ pid, type: 'scroll', deltaY, deltaX });
+      return;
+    }
+
+    const u = clamp(Number(payload?.u), 0, 1);
+    const v = clamp(Number(payload?.v), 0, 1);
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return;
+    const x = rect.x + u * rect.width;
+    const y = rect.y + v * rect.height;
+    const event = {
+      pid,
+      x,
+      y,
+      type,
+      clickCount: clamp(Number(payload?.clickCount) || 1, 1, 3),
+    };
+    if (type === 'down' || type === 'rightDown' || type === 'middleDown') {
+      this._ensureTargetFront(record)
+        .catch(() => {})
+        .finally(() => send(event));
+      return;
+    }
+    send(event);
+  }
 
   disposeAll() {
     this.disposed = true;

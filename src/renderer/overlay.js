@@ -14,12 +14,21 @@
   const opacityInput = document.getElementById('opacity');
   const targetApp = document.getElementById('target-app');
   const targetTitle = document.getElementById('target-title');
+  const interactionHint = document.getElementById('interaction-hint');
+  const interactionText = document.getElementById('interaction-text');
+  const interactionEnable = document.getElementById('interaction-enable');
+  const operateButton = document.getElementById('operate');
 
   let initData = null;
   let stream = null;
   let starting = false;
   let following = true;
   let opacityTimer = null;
+  let interaction = { available: false, permitted: false, enabled: true };
+  let permissionRequesting = false;
+  let pendingMove = null;
+  let moveTimer = null;
+  let clickState = { time: 0, x: 0, y: 0, count: 0 };
 
   function showLoading() {
     loading.classList.remove('is-hidden');
@@ -43,11 +52,196 @@
     document.title = `TopMost · ${app || '悬浮窗'}`;
   }
 
+  function setInteraction(state, errorMessage) {
+    interaction = { ...interaction, ...(state || {}) };
+    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+    const exitShortcut = isMac ? '⌘⌥O' : 'Ctrl+Alt+O';
+    document.body.classList.toggle('is-pass-through', Boolean(interaction.passThrough));
+    if (operateButton) {
+      operateButton.textContent = interaction.passThrough ? '退出操作' : '操作';
+      operateButton.classList.toggle('is-active', Boolean(interaction.passThrough));
+    }
+    if (interaction.passThrough) {
+      interactionHint.classList.remove('is-hidden');
+      interactionText.textContent = '操作模式 · 鼠标/键盘直接作用于原窗口 · ' + exitShortcut + ' 退出';
+      interactionEnable.hidden = true;
+      return;
+    }
+    if (!interaction.available) {
+      interactionText.textContent = errorMessage || '输入组件不可用，镜像为只读模式';
+      interactionEnable.hidden = true;
+      interactionHint.classList.remove('is-hidden');
+      return;
+    }
+    if (interaction.permitted) {
+      interactionHint.classList.add('is-hidden');
+      return;
+    }
+    interactionText.textContent = errorMessage || '镜像只读 · 授权辅助功能后可直接操作窗口';
+    interactionEnable.hidden = false;
+    interactionEnable.textContent = permissionRequesting ? '请求中…' : '启用操作';
+    interactionHint.classList.remove('is-hidden');
+  }
+
+  async function requestAccessibility() {
+    if (permissionRequesting) return false;
+    permissionRequesting = true;
+    setInteraction(interaction, '正在请求辅助功能权限…');
+    const result = await window.overlayApi.requestAccessibility();
+    permissionRequesting = false;
+    if (!result || !result.ok) {
+      setInteraction(interaction, result?.error?.message || '请求权限失败');
+      return false;
+    }
+    const data = result.data || {};
+    if (data.permitted) {
+      setInteraction(data);
+      return true;
+    }
+    setInteraction(data, '请在 系统设置 → 隐私与安全性 → 辅助功能 中勾选 TopMost / topmost-mac，然后再次点击「启用操作」');
+    window.overlayApi.openAccessibilitySettings();
+    return false;
+  }
+
+  async function toggleOperationMode() {
+    if (interaction.passThrough) {
+      const result = await window.overlayApi.setPassThrough(false);
+      if (result?.ok && result.data) setInteraction(result.data);
+      return;
+    }
+    if (!interaction.permitted) {
+      const granted = await requestAccessibility();
+      if (!granted) return;
+    }
+    const result = await window.overlayApi.setPassThrough(true);
+    if (!result || !result.ok) {
+      setInteraction(interaction, result?.error?.message || '无法进入操作模式');
+      return;
+    }
+    setInteraction(result.data || { passThrough: true });
+  }
+
   function setFollowing(value) {
     following = Boolean(value);
     followLabel.textContent = following ? '跟随中' : '自由移动';
     followButton.classList.toggle('is-off', !following);
     followButton.title = following ? '点击后可自由拖动/缩放悬浮窗' : '点击恢复跟随原窗口';
+  }
+
+  function videoPoint(event) {
+    const rect = video.getBoundingClientRect();
+    const vw = video.videoWidth || 0;
+    const vh = video.videoHeight || 0;
+    if (!rect.width || !rect.height || !vw || !vh) return null;
+    const elementAspect = rect.width / rect.height;
+    const videoAspect = vw / vh;
+    let width;
+    let height;
+    let left;
+    let top;
+    if (videoAspect > elementAspect) {
+      width = rect.width;
+      height = rect.width / videoAspect;
+      left = rect.left;
+      top = rect.top + (rect.height - height) / 2;
+    } else {
+      height = rect.height;
+      width = rect.height * videoAspect;
+      left = rect.left + (rect.width - width) / 2;
+      top = rect.top;
+    }
+    const u = (event.clientX - left) / width;
+    const v = (event.clientY - top) / height;
+    if (!Number.isFinite(u) || !Number.isFinite(v) || u < 0 || u > 1 || v < 0 || v > 1) return null;
+    return { u, v };
+  }
+
+  function pointerPayload(point, extra) {
+    return { u: point.u, v: point.v, ...extra };
+  }
+
+  function nextClickCount(event) {
+    const now = performance.now();
+    const close = Math.hypot(event.clientX - clickState.x, event.clientY - clickState.y) < 6;
+    if (now - clickState.time < 420 && close) clickState.count = Math.min(3, clickState.count + 1);
+    else clickState.count = 1;
+    clickState.time = now;
+    clickState.x = event.clientX;
+    clickState.y = event.clientY;
+    return clickState.count;
+  }
+
+  function sendPointer(payload) {
+    if (!interaction.permitted || !interaction.enabled) return;
+    window.overlayApi.pointer(payload);
+  }
+
+  function flushMove() {
+    moveTimer = null;
+    if (!pendingMove) return;
+    const point = pendingMove;
+    pendingMove = null;
+    sendPointer(pointerPayload(point, { type: 'move' }));
+  }
+
+  function bindInteraction() {
+    video.addEventListener('pointermove', (event) => {
+      if (event.pointerType === 'touch') return;
+      const point = videoPoint(event);
+      if (!point) return;
+      pendingMove = point;
+      if (!moveTimer) moveTimer = setTimeout(flushMove, 16);
+    });
+    video.addEventListener('pointerdown', (event) => {
+      if (errorLayer.classList.contains('is-hidden') === false) return;
+      const point = videoPoint(event);
+      if (!point) return;
+      event.preventDefault();
+      const button = event.button;
+      const type = button === 2 ? 'rightDown' : button === 1 ? 'middleDown' : 'down';
+      const clickCount = button === 0 ? nextClickCount(event) : 1;
+      try {
+        video.setPointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+      sendPointer(pointerPayload(point, { type, button, clickCount }));
+    });
+    const finishPointer = (event) => {
+      const point = videoPoint(event);
+      if (!point && !video.hasPointerCapture?.(event.pointerId)) return;
+      const button = event.button;
+      const type = button === 2 ? 'rightUp' : button === 1 ? 'middleUp' : 'up';
+      if (point) sendPointer(pointerPayload(point, { type, button, clickCount: 1 }));
+      try {
+        video.releasePointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+    };
+    video.addEventListener('pointerup', finishPointer);
+    video.addEventListener('pointercancel', finishPointer);
+    video.addEventListener('wheel', (event) => {
+      if (!interaction.permitted || !interaction.enabled) return;
+      event.preventDefault();
+      const point = videoPoint(event);
+      if (!point) return;
+      sendPointer(
+        pointerPayload(point, {
+          type: 'scroll',
+          deltaX: event.deltaX,
+          deltaY: event.deltaY,
+        }),
+      );
+    }, { passive: false });
+    video.addEventListener('contextmenu', (event) => event.preventDefault());
+    video.addEventListener('dragstart', (event) => event.preventDefault());
+    window.overlayApi.onInteraction((state) => {
+      if (state && state.permitted) permissionRequesting = false;
+      setInteraction(state);
+    });
+    interactionEnable.addEventListener('click', () => toggleOperationMode());
+    if (operateButton) operateButton.addEventListener('click', () => toggleOperationMode());
   }
 
   async function startCapture() {
@@ -132,6 +326,8 @@
     setTitle(initData.target?.app, initData.target?.title);
     setFollowing(initData.following !== false);
     opacityInput.value = String(Math.round((initData.opacity ?? 1) * 100));
+    setInteraction(initData.interaction || { available: false, permitted: false, enabled: true });
+    bindInteraction();
     await startCapture();
   }
 
