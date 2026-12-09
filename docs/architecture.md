@@ -181,6 +181,17 @@ adapter = {
 - 快捷键：主进程注册全局 `CommandOrControl+Alt+P`，直接置顶当前前台窗口；托盘菜单提供同一入口。
 - 该能力依赖 macOS「辅助功能」权限，未授权时不影响镜像展示与置顶。
 
+## 品牌 Logo
+
+- 唯一源文件：`build/logo-source.png`（用户提供的官方 logo，随仓库提交）。
+- `scripts/make-icons.py` 从该文件生成：
+  - `build/icon.png` / `icon.icns` / `icon.ico` / `icon.iconset`（应用、Dock、安装包、Windows exe）
+  - `build/tray.png`、`build/tray@2x.png`、`build/trayTemplate*.png`（托盘图标）
+  - `src/renderer/assets/logo.png`、`logo-mark.png`（程序内品牌标识）
+- Electron 主进程通过 `process.resourcesPath` 读取打包后的 `icon.png` / `tray*.png`，用于窗口图标、
+  macOS Dock 图标、托盘和关于面板；渲染层通过 `assets/logo-mark.png` 显示侧栏/关于/fatal screen 品牌位。
+- 重新生成：`python3 scripts/make-icons.py`（需要 Pillow）。
+
 ## 安全 / 隐私
 
 - 所有数据仅保存在本机 `userData/config.json`。

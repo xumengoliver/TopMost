@@ -481,37 +481,26 @@ a,
 }
 
 .brand-mark {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
+  display: block;
+  width: 28px;
+  height: 28px;
   flex: none;
-  border-radius: var(--r-1);
-  background: var(--mark-bg);
-  color: var(--mark-fg);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: 0;
-}
-
-.brand-mark::after {
-  content: "T";
+  object-fit: contain;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--line);
 }
 
 .brand-mark--lg {
-  width: 28px;
-  height: 28px;
-  font-size: 15px;
-  border-radius: var(--r-2);
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
 }
 
 .brand-mark--xl {
-  width: 36px;
-  height: 36px;
-  font-size: 19px;
-  border-radius: var(--r-3);
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
 }
 
 .brand-text {
@@ -554,9 +543,9 @@ html[data-platform="darwin"] .brand-sub {
 }
 
 html[data-platform="darwin"] .brand-mark {
-  width: 18px;
-  height: 18px;
-  font-size: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
 }
 
 /* Navigation */

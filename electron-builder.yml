@@ -27,6 +27,12 @@ mac:
   extraResources:
     - from: native/bin/macos
       to: native/macos
+    - from: build/icon.png
+      to: icon.png
+    - from: build/trayTemplate.png
+      to: trayTemplate.png
+    - from: build/trayTemplate@2x.png
+      to: trayTemplate@2x.png
   hardenedRuntime: false
   gatekeeperAssess: false
   darkModeSupport: true
@@ -49,6 +55,7 @@ mac:
 
 dmg:
   artifactName: ${productName}-${version}-${arch}.${ext}
+  icon: build/icon.icns
   contents:
     - x: 140
       y: 220
@@ -64,6 +71,12 @@ win:
       to: native/windows-amd64
     - from: native/bin/windows-arm64
       to: native/windows-arm64
+    - from: build/icon.png
+      to: icon.png
+    - from: build/tray.png
+      to: tray.png
+    - from: build/tray@2x.png
+      to: tray@2x.png
   target:
     - target: nsis
       arch:
@@ -74,6 +87,9 @@ win:
   artifactName: ${productName}-${version}-${arch}.${ext}
 
 nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   oneClick: false
   perMachine: false
   allowElevation: true
@@ -94,6 +110,12 @@ linux:
       to: native/linux-amd64
     - from: native/bin/linux-arm64
       to: native/linux-arm64
+    - from: build/icon.png
+      to: icon.png
+    - from: build/tray.png
+      to: tray.png
+    - from: build/tray@2x.png
+      to: tray@2x.png
   category: Utility
   maintainer: TopMost
   synopsis: 跨平台窗口置顶助手

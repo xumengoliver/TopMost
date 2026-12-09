@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Generate TopMost app/tray icons.
+"""Generate all TopMost icons from the official logo artwork.
 
-Design: layered windows on a graphite squircle with a fine diagonal grid and a
-single acid-lime signal accent; the top window carries a large pin mark.
-Run with the bundled Pillow python: python3 scripts/make-icons.py
+Source of truth: build/logo-source.png (also mirrored from the supplied
+desktop logo). Produces:
+  - build/icon.png / icon.icns / icon.ico + icon.iconset
+  - build/tray.png / tray@2x.png (Windows/Linux tray, colored)
+  - build/trayTemplate.png / trayTemplate@2x.png (macOS tray, colored logo)
+  - src/renderer/assets/logo.png and logo-mark.png (in-app brand assets)
+
+Requires Pillow; run with the bundled Python.
 """
 
 from __future__ import annotations
@@ -12,198 +17,56 @@ import os
 import subprocess
 import sys
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
-S = 4  # render scale for crisp edges
-SIZE = 1024
-BIG = SIZE * S
-
-LIME = (216, 250, 79)
-INK = (9, 10, 12)
+ASSETS = os.path.join(ROOT, "src", "renderer", "assets")
+SOURCE = os.path.join(BUILD, "logo-source.png")
 
 
-def lerp(a, b, t):
-    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
-
-
-def gradient(size, start, end):
-    image = Image.new("RGB", (size, size))
-    pixels = image.load()
-    for y in range(size):
-        for x in range(size):
-            t = x / size * 0.55 + y / size * 0.45
-            pixels[x, y] = lerp(start, end, max(0.0, min(1.0, t)))
+def load_source() -> Image.Image:
+    if not os.path.exists(SOURCE):
+        raise SystemExit(
+            f"missing {SOURCE}. Copy the product logo there before generating icons."
+        )
+    image = Image.open(SOURCE).convert("RGBA")
+    width, height = image.size
+    if width != height:
+        side = max(width, height)
+        canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        canvas.paste(image, ((side - width) // 2, (side - height) // 2), image)
+        image = canvas
     return image
 
 
-def squircle_mask(size, radius):
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, size - 1, size - 1], radius=radius, fill=255)
-    return mask
+def save_resized(image: Image.Image, path: str, size: int) -> None:
+    image.resize((size, size), Image.LANCZOS).save(path)
 
 
-def draw_window_panel(width, height, fill, border, titlebar, border_width, radius):
-    panel = Image.new("RGBA", (width * S, height * S), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(panel)
-    draw.rounded_rectangle(
-        [0, 0, width * S - 1, height * S - 1],
-        radius=radius * S,
-        fill=fill,
-        outline=border,
-        width=border_width * S,
-    )
-    title_h = 62
-    draw.rounded_rectangle(
-        [border_width * S, border_width * S, width * S - border_width * S, title_h * S],
-        radius=(radius - border_width) * S,
-        fill=titlebar,
-    )
-    draw.rectangle(
-        [border_width * S, title_h * S - 10 * S, width * S - border_width * S, title_h * S],
-        fill=titlebar,
-    )
-    for cx in (30, 52, 74):
-        draw.ellipse(
-            [(cx - 5) * S, 24 * S, (cx + 5) * S, 34 * S],
-            fill=LIME,
-        )
-    return panel
+def app_icon(source: Image.Image) -> Image.Image:
+    return source.resize((1024, 1024), Image.LANCZOS)
 
 
-def paste_rotated(base, layer, center, angle, shadow_alpha=170):
-    shadow = Image.new("RGBA", (layer.width + 180 * S, layer.height + 180 * S), (0, 0, 0, 0))
-    alpha = layer.split()[3].point(lambda a: int(a * 0.7))
-    black = Image.new("RGBA", layer.size, (0, 0, 0, shadow_alpha))
-    black.putalpha(alpha)
-    shadow.paste(black, (90 * S, 90 * S), black)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(22 * S)).rotate(angle, resample=Image.BICUBIC, expand=False)
-    base.alpha_composite(
-        shadow,
-        (int(center[0] * S - shadow.width / 2), int(center[1] * S - shadow.height / 2)),
-    )
-    rotated = layer.rotate(angle, resample=Image.BICUBIC, expand=False)
-    base.alpha_composite(
-        rotated,
-        (int(center[0] * S - rotated.width / 2), int(center[1] * S - rotated.height / 2)),
-    )
+def logo_mark(source: Image.Image) -> Image.Image:
+    alpha = source.getchannel("A")
+    bbox = alpha.point(lambda a: 255 if a > 8 else 0).getbbox() or (0, 0, *source.size)
+    crop = source.crop(bbox)
+    side = max(crop.size)
+    square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    square.paste(crop, ((side - crop.width) // 2, (side - crop.height) // 2), crop)
+    pad = max(1, int(side * 0.045))
+    padded = Image.new("RGBA", (side + pad * 2, side + pad * 2), (0, 0, 0, 0))
+    padded.paste(square, (pad, pad), square)
+    return padded.resize((512, 512), Image.LANCZOS)
 
 
-def pin_layer(pin_size):
-    """A crisp map-pin silhouette (head + tail + transparent eye)."""
-    width = int(pin_size * 0.78)
-    height = int(pin_size)
-    image = Image.new("RGBA", (width * S, height * S), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    cx = width / 2
-    r = width * 0.43
-    cy = r * 1.07
-    draw.polygon(
-        [
-            ((cx - r * 0.62) * S, (cy + r * 0.36) * S),
-            (cx * S, (cy + r * 1.62) * S),
-            ((cx + r * 0.62) * S, (cy + r * 0.36) * S),
-        ],
-        fill=LIME,
-    )
-    draw.ellipse(
-        [((cx - r) * S), ((cy - r) * S), ((cx + r) * S), ((cy + r) * S)],
-        fill=LIME,
-    )
-    eye = r * 0.42
-    draw.ellipse(
-        [((cx - eye) * S), ((cy - eye) * S), ((cx + eye) * S), ((cy + eye) * S)],
-        fill=(9, 12, 16, 255),
-    )
-    return image.rotate(-8, resample=Image.BICUBIC, expand=True)
-
-
-def app_icon(size=SIZE):
-    mask = squircle_mask(BIG, int(BIG * 0.225))
-    icon = Image.new("RGBA", (BIG, BIG), (0, 0, 0, 0))
-    icon.paste(gradient(BIG, (24, 27, 32), (7, 8, 10)).convert("RGBA"), (0, 0), mask)
-
-    grid = Image.new("RGBA", (BIG, BIG), (0, 0, 0, 0))
-    grid_draw = ImageDraw.Draw(grid)
-    step = 56 * S
-    for i in range(-BIG, BIG * 2, step):
-        grid_draw.line([(i, 0), (i + BIG, BIG)], fill=(255, 255, 255, 9), width=S)
-        grid_draw.line([(i, 0), (i - BIG, BIG)], fill=(255, 255, 255, 9), width=S)
-    icon = Image.alpha_composite(
-        icon,
-        Image.composite(grid, Image.new("RGBA", (BIG, BIG), (0, 0, 0, 0)), mask),
-    )
-
-    ambience = Image.new("RGBA", (BIG, BIG), (0, 0, 0, 0))
-    ImageDraw.Draw(ambience).ellipse(
-        [BIG * 0.16, BIG * 0.10, BIG * 0.84, BIG * 0.70],
-        fill=(216, 250, 79, 22),
-    )
-    ambience = ambience.filter(ImageFilter.GaussianBlur(70 * S))
-    icon = Image.alpha_composite(
-        icon,
-        Image.composite(ambience, Image.new("RGBA", (BIG, BIG), (0, 0, 0, 0)), mask),
-    )
-
-    back_one = draw_window_panel(560, 392, (22, 26, 31, 255), (44, 50, 60, 255), (28, 33, 40, 255), 4, 54)
-    paste_rotated(icon, back_one, (592, 590), 11)
-    back_two = draw_window_panel(560, 392, (31, 36, 42, 255), (66, 74, 86, 255), (40, 46, 55, 255), 4, 54)
-    paste_rotated(icon, back_two, (556, 508), 5)
-
-    front = draw_window_panel(584, 400, (9, 12, 16, 255), LIME, (17, 22, 28, 255), 7, 48)
-    pin = pin_layer(300)
-    front.alpha_composite(
-        pin,
-        (int(292 * S - pin.width / 2), int(225 * S - pin.height / 2)),
-    )
-    paste_rotated(icon, front, (505, 395), 0, 190)
-
-    frame = ImageDraw.Draw(icon)
-    frame.rounded_rectangle(
-        [BIG * 0.012, BIG * 0.012, BIG * 0.988, BIG * 0.988],
-        radius=BIG * 0.215,
-        outline=(255, 255, 255, 42),
-        width=2 * S,
-    )
-    return icon.resize((size, size), Image.LANCZOS)
-
-
-def tray_template(size):
-    """Monochrome template glyph: the pin mark, filled black on transparency."""
-    big = size * 8
-    canvas = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(canvas)
-    r = big * 0.30
-    cx = big / 2
-    cy = big * 0.36
-    draw.polygon(
-        [
-            ((cx - r * 0.68), (cy + r * 0.30)),
-            (cx, (cy + r * 1.7)),
-            ((cx + r * 0.68), (cy + r * 0.30)),
-        ],
-        fill=(0, 0, 0, 255),
-    )
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(0, 0, 0, 255))
-    eye = r * 0.40
-    draw.ellipse([cx - eye, cy - eye, cx + eye, cy + eye], fill=(0, 0, 0, 0))
-    return canvas.resize((size, size), Image.LANCZOS)
-
-
-def tray_color(size):
-    big = size * 8
-    mask = squircle_mask(big, int(big * 0.24))
-    icon = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    icon.paste(gradient(big, (24, 27, 32), (10, 12, 15)).convert("RGBA"), (0, 0), mask)
-    pin = pin_layer(int(big * 0.64))
-    icon.alpha_composite(pin, (int(big / 2 - pin.width / 2), int(big / 2 - pin.height / 2)))
-    return icon.resize((size, size), Image.LANCZOS)
-
-
-def main():
+def main() -> None:
     os.makedirs(BUILD, exist_ok=True)
-    icon = app_icon()
+    os.makedirs(ASSETS, exist_ok=True)
+    source = load_source()
+    icon = app_icon(source)
+
     icon.save(os.path.join(BUILD, "icon.png"))
     icon.save(
         os.path.join(BUILD, "icon.ico"),
@@ -224,7 +87,7 @@ def main():
         ("icon_512x512.png", 512),
         ("icon_512x512@2x.png", 1024),
     ]:
-        icon.resize((size, size), Image.LANCZOS).save(os.path.join(iconset, name))
+        save_resized(source, os.path.join(iconset, name), size)
 
     if sys.platform == "darwin":
         subprocess.run(
@@ -232,11 +95,16 @@ def main():
             check=True,
         )
 
-    tray_template(22).save(os.path.join(BUILD, "trayTemplate.png"))
-    tray_template(44).save(os.path.join(BUILD, "trayTemplate@2x.png"))
-    tray_color(32).save(os.path.join(BUILD, "tray.png"))
-    tray_color(64).save(os.path.join(BUILD, "tray@2x.png"))
-    print("icons written to", BUILD)
+    # Tray: colored product logo at menu-bar friendly sizes.
+    save_resized(source, os.path.join(BUILD, "trayTemplate.png"), 22)
+    save_resized(source, os.path.join(BUILD, "trayTemplate@2x.png"), 44)
+    save_resized(source, os.path.join(BUILD, "tray.png"), 32)
+    save_resized(source, os.path.join(BUILD, "tray@2x.png"), 64)
+
+    # In-app branding.
+    save_resized(source, os.path.join(ASSETS, "logo.png"), 512)
+    logo_mark(source).save(os.path.join(ASSETS, "logo-mark.png"))
+    print("icons written from", SOURCE)
 
 
 if __name__ == "__main__":

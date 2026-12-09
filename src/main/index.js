@@ -24,6 +24,7 @@ const { getLaunchAtLogin, setLaunchAtLogin } = require('./autostart');
 
 const PROJECT_ROOT = path.join(__dirname, '..', '..');
 const isMac = process.platform === 'darwin';
+const ASSET_ROOT = app.isPackaged ? process.resourcesPath : path.join(PROJECT_ROOT, 'build');
 
 const debugPort = process.env.TOPMOST_DEBUG_PORT;
 if (debugPort) app.commandLine.appendSwitch('remote-debugging-port', String(debugPort));
@@ -75,15 +76,27 @@ function showMainWindow() {
   mainWindow.focus();
 }
 
+function assetCandidates(name) {
+  return [
+    path.join(ASSET_ROOT, name),
+    path.join(PROJECT_ROOT, 'build', name),
+  ];
+}
+
+function appIconPath() {
+  return assetCandidates('icon.png')[0];
+}
+
 function trayIcon() {
-  const candidates = isMac
-    ? [path.join(PROJECT_ROOT, 'build', 'trayTemplate.png'), path.join(PROJECT_ROOT, 'build', 'trayTemplate@2x.png')]
-    : [path.join(PROJECT_ROOT, 'build', 'tray.png'), path.join(PROJECT_ROOT, 'build', 'tray@2x.png')];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      const image = nativeImage.createFromPath(candidate);
-      if (isMac) image.setTemplateImage(true);
-      return image;
+  const names = isMac ? ['trayTemplate.png', 'trayTemplate@2x.png'] : ['tray.png', 'tray@2x.png'];
+  for (const name of names) {
+    for (const candidate of assetCandidates(name)) {
+      if (fs.existsSync(candidate)) {
+        const image = nativeImage.createFromPath(candidate);
+        // The supplied logo is multicolour; keep it as-is instead of using a
+        // macOS template image (which would strip the branding).
+        if (!image.isEmpty()) return image;
+      }
     }
   }
   return nativeImage.createEmpty();
@@ -188,6 +201,7 @@ function createMainWindow({ hidden = false } = {}) {
     show: false,
     backgroundColor: '#0A0B0C',
     title: 'TopMost',
+    icon: appIconPath(),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'main.js'),
@@ -372,6 +386,26 @@ function registerGlobalShortcuts() {
 }
 
 async function boot() {
+  if (isMac && app.dock) {
+    try {
+      const dockIcon = nativeImage.createFromPath(appIconPath());
+      if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+    } catch (error) {
+      logger.warn('set dock icon failed:', error.message);
+    }
+    try {
+      app.setAboutPanelOptions({
+        applicationName: 'TopMost',
+        applicationVersion: app.getVersion(),
+        version: app.getVersion(),
+        applicationIcon: appIconPath(),
+        copyright: 'Copyright © 2026 TopMost',
+      });
+    } catch (error) {
+      logger.warn('set about panel failed:', error.message);
+    }
+  }
+
   const configPath = path.join(app.getPath('userData'), 'config.json');
   store = new ConfigStore(configPath, { logger });
   await store.load();
