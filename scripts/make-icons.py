@@ -2,10 +2,15 @@
 """Generate all TopMost icons from the official logo artwork.
 
 Source of truth: build/logo-source.png (also mirrored from the supplied
-desktop logo). Produces:
+desktop logo) for the app icon and in-app brand assets.
+build/pin-glyph.png is the monochrome pushpin mark used for the trays so that
+the menu-bar icon stays legible at 16-22px (the full logo turns into a light
+square at menu-bar size).
+
+Produces:
   - build/icon.png / icon.icns / icon.ico + icon.iconset
-  - build/tray.png / tray@2x.png (Windows/Linux tray, colored)
-  - build/trayTemplate.png / trayTemplate@2x.png (macOS tray, colored logo)
+  - build/tray.png / tray@2x.png (Windows/Linux tray, orange pin)
+  - build/trayTemplate.png / trayTemplate@2x.png (macOS template, black pin)
   - src/renderer/assets/logo.png and logo-mark.png (in-app brand assets)
 
 Requires Pillow; run with the bundled Python.
@@ -17,12 +22,13 @@ import os
 import subprocess
 import sys
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 ASSETS = os.path.join(ROOT, "src", "renderer", "assets")
 SOURCE = os.path.join(BUILD, "logo-source.png")
+PIN_GLYPH = os.path.join(BUILD, "pin-glyph.png")
 
 
 def load_source() -> Image.Image:
@@ -61,6 +67,39 @@ def logo_mark(source: Image.Image) -> Image.Image:
     return padded.resize((512, 512), Image.LANCZOS)
 
 
+def pin_template(mask: Image.Image, size: int) -> Image.Image:
+    glyph = mask.getchannel("A").resize((size, size), Image.LANCZOS)
+    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    image.paste((0, 0, 0, 255), (0, 0), glyph)
+    return image
+
+
+def pin_colored(mask: Image.Image, size: int) -> Image.Image:
+    glyph = mask.getchannel("A").resize((size, size), Image.LANCZOS)
+    gradient = Image.new("RGBA", (size, size))
+    pixels = gradient.load()
+    for y in range(size):
+        t = y / max(1, size - 1)
+        color = (
+            round(255 - t * 8),
+            round(200 - t * 62),
+            round(50 - t * 44),
+            255,
+        )
+        for x in range(size):
+            pixels[x, y] = color
+    fill = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    fill.paste(gradient, (0, 0), glyph)
+    # A one-pixel dark rim keeps the orange readable on light taskbars.
+    grown = glyph.filter(ImageFilter.MaxFilter(3 if size <= 32 else 5))
+    rim_alpha = ImageChops.subtract(grown, glyph)
+    outline = Image.new("RGBA", (size, size), (58, 32, 4, 0))
+    outline.putalpha(rim_alpha.point(lambda v: int(v * 0.9)))
+    result = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    result.alpha_composite(outline)
+    result.alpha_composite(fill)
+    return result
+
 def main() -> None:
     os.makedirs(BUILD, exist_ok=True)
     os.makedirs(ASSETS, exist_ok=True)
@@ -95,11 +134,16 @@ def main() -> None:
             check=True,
         )
 
-    # Tray: colored product logo at menu-bar friendly sizes.
-    save_resized(source, os.path.join(BUILD, "trayTemplate.png"), 22)
-    save_resized(source, os.path.join(BUILD, "trayTemplate@2x.png"), 44)
-    save_resized(source, os.path.join(BUILD, "tray.png"), 32)
-    save_resized(source, os.path.join(BUILD, "tray@2x.png"), 64)
+    # Tray: the full logo collapses into a pale square at menu-bar size.
+    # Use the brand's pushpin mark instead: monochrome template on macOS,
+    # warm orange pin on Windows/Linux.
+    if not os.path.exists(PIN_GLYPH):
+        raise SystemExit(f"missing {PIN_GLYPH}; it is committed with the tray assets")
+    pin_mask = Image.open(PIN_GLYPH).convert("RGBA")
+    pin_template(pin_mask, 22).save(os.path.join(BUILD, "trayTemplate.png"))
+    pin_template(pin_mask, 44).save(os.path.join(BUILD, "trayTemplate@2x.png"))
+    pin_colored(pin_mask, 32).save(os.path.join(BUILD, "tray.png"))
+    pin_colored(pin_mask, 64).save(os.path.join(BUILD, "tray@2x.png"))
 
     # In-app branding.
     save_resized(source, os.path.join(ASSETS, "logo.png"), 512)

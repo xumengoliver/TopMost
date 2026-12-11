@@ -24,7 +24,7 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
 
 - **一键置顶 / 取消置顶**：列出当前所有可见窗口，搜索、过滤、点击即置顶。
 - **真实应用图标**：Windows/Linux 提取窗口/程序图标，macOS 读取 App 图标；取不到时自动回退字母头像。
-- **统一品牌 Logo**：应用图标、Dock/托盘、窗口图标、程序内品牌标识与安装包图标全部使用官方 logo。
+- **统一品牌 Logo**：应用图标、窗口图标、程序内品牌标识与安装包图标使用官方 logo；macOS 菜单栏改用单色图钉模板（自动适配深浅色），Windows/Linux 托盘使用同源橙色图钉，避免小尺寸下变成白色方块。
 - **置顶窗口视觉一致**：macOS 悬浮窗的标题、应用图标与原始窗口保持一致。
 - **全局快捷键**：`⌘⌥P`（Windows/Linux 为 `Ctrl+Alt+P`）直接置顶当前最前面的窗口——可以先把窗口操作/设置好，再一键置顶。
 - **macOS 悬浮窗可操作**：授权辅助功能后，点击悬浮窗工具栏的「操作」进入操作模式——悬浮窗变为鼠标穿透，原窗口被激活并置于其下，鼠标、键盘、滚轮和输入法直接作用于原程序；按 `⌘⌥O`（Windows/Linux `Ctrl+Alt+O`）退出操作模式。
@@ -48,17 +48,17 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
 
 从 [Releases](../../releases) 下载对应平台的安装包：
 
-- **macOS 12+**：`TopMost-1.3.1-arm64.dmg`（Apple Silicon）或 `TopMost-1.3.1-x64.dmg`（Intel）；
+- **macOS 12+**：`TopMost-1.3.2-arm64.dmg`（Apple Silicon）或 `TopMost-1.3.2-x64.dmg`（Intel）；
   也可以用对应的 `-mac.zip` 绿色包。
   - 未签名版本首次打开：右键 → 打开；或在终端执行
     `xattr -dr com.apple.quarantine "/Applications/TopMost.app"`。
   - 首次置顶窗口时，按引导在 **系统设置 → 隐私与安全性 → 屏幕录制** 中勾选 TopMost，并重启应用。
   - 如需在悬浮窗中直接操作原窗口，再授予 **辅助功能** 权限（系统设置 → 隐私与安全性 → 辅助功能，
     勾选 `TopMost`（部分构建中显示为 `topmost-mac`））；未授权时悬浮窗为只读镜像。
-- **Windows 10/11 x64**：`TopMost-1.3.1-x64-nsis.exe` 安装版，或 `TopMost-1.3.1-x64-portable.exe`
-  绿色版；也可以解压 `TopMost-1.3.1-x64-windows-portable.zip` 直接运行 `TopMost.exe`。
-- **Linux x64**：`TopMost-1.3.1-x64.AppImage`（推荐）或 `.deb`；也可以解压
-  `TopMost-1.3.1-x64-linux-portable.zip` 运行 `topmost`。
+- **Windows 10/11 x64**：`TopMost-1.3.2-x64-nsis.exe` 安装版，或 `TopMost-1.3.2-x64-portable.exe`
+  绿色版；也可以解压 `TopMost-1.3.2-x64-windows-portable.zip` 直接运行 `TopMost.exe`。
+- **Linux x64**：`TopMost-1.3.2-x64.AppImage`（推荐）或 `.deb`；也可以解压
+  `TopMost-1.3.2-x64-linux-portable.zip` 运行 `topmost`。
   - Wayland 会话下系统不允许第三方应用强制置顶其他窗口，请切换到 X11 会话（登录界面选择
     "Ubuntu on Xorg" / "Plasma (X11)"）后使用。
 

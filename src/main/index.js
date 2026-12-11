@@ -87,19 +87,34 @@ function appIconPath() {
   return assetCandidates('icon.png')[0];
 }
 
+function firstExistingAsset(name) {
+  for (const candidate of assetCandidates(name)) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 function trayIcon() {
-  const names = isMac ? ['trayTemplate.png', 'trayTemplate@2x.png'] : ['tray.png', 'tray@2x.png'];
-  for (const name of names) {
-    for (const candidate of assetCandidates(name)) {
-      if (fs.existsSync(candidate)) {
-        const image = nativeImage.createFromPath(candidate);
-        // The supplied logo is multicolour; keep it as-is instead of using a
-        // macOS template image (which would strip the branding).
-        if (!image.isEmpty()) return image;
-      }
+  // Use a dedicated pushpin glyph instead of the full app logo: at menu-bar
+  // size the logo's pale rounded square collapses into an ugly white block.
+  // macOS gets a black template image (auto-adapts to light/dark menu bar);
+  // Windows/Linux get the warm orange pin with a thin rim.
+  const baseName = isMac ? 'trayTemplate.png' : 'tray.png';
+  const hidpiName = isMac ? 'trayTemplate@2x.png' : 'tray@2x.png';
+  const basePath = firstExistingAsset(baseName) || firstExistingAsset(hidpiName);
+  if (!basePath) return nativeImage.createEmpty();
+  const image = nativeImage.createFromPath(basePath);
+  if (image.isEmpty()) return image;
+  const hidpiPath = firstExistingAsset(hidpiName);
+  if (hidpiPath) {
+    try {
+      image.addRepresentation({ scaleFactor: 2, buffer: fs.readFileSync(hidpiPath) });
+    } catch {
+      // high-DPI representation is optional
     }
   }
-  return nativeImage.createEmpty();
+  if (isMac) image.setTemplateImage(true);
+  return image;
 }
 
 function rebuildTrayMenu() {
