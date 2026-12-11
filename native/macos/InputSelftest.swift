@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -197,6 +198,37 @@ enum InputSelftest {
         }
         checks.append(("raise frame matcher", raiseOK))
 
+        // 4b. AX conversions used by `set-frame` (position/size AXValue) and the
+        //     proximity matcher used by the set-frame window cache.
+        var pointValue = CGPoint(x: 152.5, y: 73.25)
+        var pointAXOK = false
+        if let axPoint = AXValueCreate(.cgPoint, &pointValue) {
+            var readPoint = CGPoint.zero
+            pointAXOK = AXValueGetType(axPoint) == .cgPoint
+                && AXValueGetValue(axPoint, .cgPoint, &readPoint)
+                && readPoint == pointValue
+        }
+        var sizeValue = CGSize(width: 673, height: 439)
+        var sizeAXOK = false
+        if let axSize = AXValueCreate(.cgSize, &sizeValue) {
+            var readSize = CGSize.zero
+            sizeAXOK = AXValueGetType(axSize) == .cgSize
+                && AXValueGetValue(axSize, .cgSize, &readSize)
+                && readSize == sizeValue
+        }
+        checks.append(("AX position/size value conversion (set-frame)", pointAXOK && sizeAXOK))
+
+        let rectCloseOK = InputInjector.rectClose(
+            CGRect(x: 10, y: 20, width: 300, height: 200),
+            CGRect(x: 11.5, y: 18, width: 301, height: 199),
+            tolerance: 3
+        ) && !InputInjector.rectClose(
+            CGRect(x: 10, y: 20, width: 300, height: 200),
+            CGRect(x: 20, y: 20, width: 300, height: 200),
+            tolerance: 3
+        )
+        checks.append(("frame proximity matcher (set-frame cache)", rectCloseOK))
+
         // 5. Latency / permission cache: TCC preflight calls cost several
         //    milliseconds, so the injector caches them; the per-event path must
         //    stay well under the 5ms budget.
@@ -248,6 +280,11 @@ enum InputSelftest {
             ])),
             ("key", .object([("checks", .array(keyChecks))])),
             ("raise", .object([("frames", .int(frames.count)), ("cases", .array(raiseCheckEntries))])),
+            ("setFrame", .object([
+                ("positionValue", .bool(pointAXOK)),
+                ("sizeValue", .bool(sizeAXOK)),
+                ("proximityMatcher", .bool(rectCloseOK)),
+            ])),
             ("benchmarkMicroseconds", .object([
                 ("mouseEventCreate", .number(mouseBenchmark)),
                 ("keyEventCreate", .number(keyBenchmark)),

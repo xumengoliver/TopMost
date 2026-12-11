@@ -161,8 +161,11 @@ adapter = {
 - `win.setAlwaysOnTop(true, 'screen-saver')`、`setVisibleOnAllWorkspaces(true, {visibleOnFullScreen:true})`。
 - 悬浮窗标题与图标和原窗口保持一致：BrowserWindow 标题使用目标窗口标题，工具条显示目标 App 的真实图标
   与完整窗口标题（`overlay-manager` 通过 Swift helper 的 `icon` 命令取图标）。
-- 默认悬浮窗 bounds = 目标窗口 bounds，且随轮询同步（跟随模式）；用户拖动悬浮窗后进入手动模式，
-  不再自动移动（工具条“跟随”按钮可恢复）。
+- 默认悬浮窗 bounds = 目标窗口 bounds，且随轮询同步（跟随模式）。
+- 跟随模式下用户拖动/缩放悬浮窗时，通过 Swift input 服务的 `set-frame`（Accessibility API）把**原窗口**
+  同步移动到相同 frame，避免原窗口和镜像同时出现在桌面上，也不会回弹；如果辅助功能权限缺失，
+  自动降级为「自由移动」模式并提示授权。
+- 关闭「跟随中」后悬浮窗才作为独立自由镜像移动（原窗口保持原位）。
 - 缩放/尺寸变化时保持目标宽高比；视频用 `object-fit: contain`。
 - 目标窗口关闭 → 关闭悬浮窗；本应用退出 → 关闭全部悬浮窗。
 - 屏幕录制权限：`systemPreferences.getMediaAccessStatus('screen')`；未授权时 UI 给出引导按钮。

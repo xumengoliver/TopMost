@@ -139,8 +139,8 @@ topmost-mac input
   - 失败：`{"id":1,"ok":false,"error":{"code":"...","message":"..."}}`
 - `id` 原样回显（数字/字符串/null 均可）；非法 JSON、缺 `id`、缺 `cmd` 也会回一行
   error（id 不可得时为 `null`）；空行忽略；请求严格**串行**处理、逐条立即 flush。
-- 需要 **辅助功能（Accessibility / 事件投递）** 权限：无权限时 `mouse`、`key`、`raise`
-  返回 `accessibility_required`（不崩溃、不静默假成功）。`ping`、`permissions`、
+- 需要 **辅助功能（Accessibility / 事件投递）** 权限：无权限时 `mouse`、`key`、`raise`、
+  `set-frame` 返回 `accessibility_required`（不崩溃、不静默假成功）。`ping`、`permissions`、
   `activate` 不需要权限。
 - 坐标：全局屏幕坐标点（左上原点），与 `list` 的 `rect` 同一空间；支持浮点。
 - 权限结果在注入器内缓存 500ms（`CGPreflightPostEventAccess` 每次约 3.5–5ms，
@@ -156,6 +156,7 @@ topmost-mac input
 | `key` | `pid,code,key?,down,shift?,control?,alt?,meta?,repeat?` | `{"pid":..,"code":"..","down":..}` | 见下 |
 | `activate` | `pid` | `{"pid":..,"activated":bool}` | `NSRunningApplication.activate(options:[.activateIgnoringOtherApps])`，无需权限 |
 | `raise` | `pid,x,y,width,height` | `{"pid":..,"frame":{...}}` | Accessibility API，见下 |
+| `set-frame` | `pid,match{x,y,width,height},frame{x,y,width,height}` | `{"pid":..,"frame":{...}}` | Accessibility API，拖动悬浮窗时移动原窗口，见下 |
 | `quit` | – | `{}` | 响应后进程退出码 0；stdin EOF 同样退出 0 |
 
 #### `mouse`
@@ -204,26 +205,57 @@ Electron 在转发鼠标前调用 `activate` + `raise`，确保输入命中镜�
   AX messaging timeout 为 0.5s，窗口扫描总预算约 1.5s，目标 app 卡死时也能在
   Electron 的 2.5s `raiseWindow` 超时内返回结果或 `window_not_found`。
 
+#### `set-frame`
+
+用户拖动镜像悬浮窗时，Electron 调用本命令把**原窗口**一起移动/缩放，避免桌面上出现两个
+窗口、悬浮窗也不会被跟随逻辑拉回：
+
+```json
+{"id":11,"cmd":"set-frame","params":{
+  "pid":123,
+  "match":{"x":152,"y":73,"width":673,"height":439},
+  "frame":{"x":252,"y":173,"width":673,"height":439}
+}}
+```
+
+- `match`：原窗口**当前** frame，用于复用 `raise` 的窗口匹配逻辑（`kAXWindowsAttribute`
+  遍历 + L1 距离选最接近窗口）。
+- `frame`：希望设置到的新位置/尺寸；拖动时通常只改 x/y，尺寸保持不变（也支持缩放）。
+- 行为：`AXValueCreate(.cgPoint)` 设置 `kAXPositionAttribute`；仅当尺寸确实变化时才用
+  `.cgSize` 设置 `kAXSizeAttribute`（避免固定尺寸窗口无谓失败）。设置后重新读取
+  `kAXPositionAttribute`/`kAXSizeAttribute` 得到**实际** frame（窗口管理器可能约束几何），
+  返回 `{"pid":..,"frame":{x,y,width,height}}`。
+- 相同 pid + `match`（±3pt，750ms 内）会复用上次匹配到的 AX 窗口，拖动过程不会反复扫描
+  `kAXWindowsAttribute`；实测连续拖动约 **0.3ms/次**。请求与当前 frame 完全一致时直接返回
+  （no-op）。
+- 移动后旧的 `raise` 缓存失效（下一次 raise 会用新 frame 重新匹配）。
+- 无 Accessibility 权限 → `accessibility_required`；找不到窗口 → `window_not_found`；
+  AX 拒绝设置（如固定尺寸窗口 resize、全屏窗口移动）→ `internal`（message 带 AXError）。
+- 成功返回的 frame 可能因窗口管理器/最小尺寸约束与请求略有差异，Electron 应以返回的
+  `frame` 为准更新悬浮窗位置。
+
 #### 错误码
 
 | code | 含义 |
 | --- | --- |
-| `invalid_params` | JSON/参数缺失或类型错误（含未知 mouse type） |
+| `invalid_params` | JSON/参数缺失或类型错误（含未知 mouse type、set-frame 的 match/frame 非法） |
 | `unknown_command` | 未知 `cmd` |
-| `accessibility_required` | 需要辅助功能/事件投递权限（`mouse`/`key`/`raise`） |
+| `accessibility_required` | 需要辅助功能/事件投递权限（`mouse`/`key`/`raise`/`set-frame`） |
 | `unsupported_key` | 未知 DOM `KeyboardEvent.code` |
-| `process_not_found` | pid 不存在或不是运行中的 app（`mouse`/`key`/`activate`/`raise`） |
-| `window_not_found` | `raise` 找不到目标 app 的可读窗口 |
-| `internal` | 事件创建失败等内部错误 |
+| `process_not_found` | pid 不存在或不是运行中的 app（`mouse`/`key`/`activate`/`raise`/`set-frame`） |
+| `window_not_found` | `raise`/`set-frame` 找不到目标 app 的可读窗口 |
+| `internal` | 事件创建失败、AX 设置窗口属性失败（如固定尺寸窗口 resize）等内部错误 |
 
 #### 性能 / 线程模型
 
 - 长驻进程只 spawn 一次；请求串行处理，无跨线程共享可变状态（仅两个 500ms TCC 缓存、
-  一个 250ms raise 结果缓存与指针/按键跟踪表，均只在服务主线程访问）。
+  一个 250ms raise 结果缓存、一个 750ms set-frame 窗口缓存与指针/按键跟踪表，
+  均只在服务主线程访问）。
 - 事件路径 ≈ 缓存权限查询（~0.01µs）+ 进程存活检查（~1µs）+ CGEvent 创建 + 同步
   `CGEvent.postToPid`，远低于 5ms 目标；无权限时立即返回 `accessibility_required`
   （首次 TCC 查询 ~3.5ms 只发生一次）。
-- `activate` 约 1ms；`raise` 缓存命中时几乎为零成本，未命中 1–10ms（含 AX 往返）。
+- `activate` 约 1ms；`raise` 缓存命中时几乎为零成本，未命中 1–10ms（含 AX 往返）；
+  `set-frame` 拖动时约 0.3ms/次（窗口匹配缓存命中，仅 AX set + 读回），首次匹配约数 ms。
 - 调试：`TOPMOST_INPUT_DEBUG=1` 时把启动/退出日志写 stderr；默认 stderr 完全静默，
   stdout 永远只有协议 JSON。
 
@@ -237,8 +269,10 @@ $ topmost-mac input
 {"id":2,"ok":true,"result":{"accessibility":false,"eventPosting":false}}
 {"id":3,"cmd":"mouse","params":{"pid":97989,"x":100.5,"y":200,"type":"down","clickCount":1}}
 {"id":3,"ok":false,"error":{"code":"accessibility_required","message":"posting mouse/keyboard events requires Accessibility permission; ..."}}
-{"id":4,"cmd":"quit"}
-{"id":4,"ok":true,"result":{}}
+{"id":4,"cmd":"set-frame","params":{"pid":123,"match":{"x":152,"y":73,"width":673,"height":439},"frame":{"x":252,"y":173,"width":673,"height":439}}}
+{"id":4,"ok":true,"result":{"pid":123,"frame":{"x":252,"y":173,"width":673,"height":439}}}
+{"id":5,"cmd":"quit"}
+{"id":5,"ok":true,"result":{}}
 ```
 
 ### `selftest`（内部诊断）
@@ -246,7 +280,8 @@ $ topmost-mac input
 `topmost-mac selftest` 输出一行 JSON 诊断（`ok` 为总体结果，全部通过 exit 0），用于在
 **无 Accessibility 权限**的环境里验证：DOM code → virtual keycode 映射（73 个必需键位
 全覆盖 + 21 个抽查值）、8 种鼠标事件 + 滚轮 CGEvent 创建、按住按键时 `move` → drag 事件
-升级、键盘事件 flags/unicode/repeat、raise 窗口匹配算法，以及事件创建/权限缓存耗时基准。
+升级、键盘事件 flags/unicode/repeat、raise 窗口匹配算法、`set-frame` 使用的
+AX position/size `AXValue` 转换与 frame 邻近度匹配，以及事件创建/权限缓存耗时基准。
 该命令不属于 Electron 协议。
 
 ### `permissions`

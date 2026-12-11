@@ -136,7 +136,9 @@
     following = Boolean(value);
     followLabel.textContent = following ? '跟随中' : '自由移动';
     followButton.classList.toggle('is-off', !following);
-    followButton.title = following ? '点击后可自由拖动/缩放悬浮窗' : '点击恢复跟随原窗口';
+    followButton.title = following
+      ? '跟随中：拖动悬浮窗会同步移动原窗口；点击切换为自由镜像'
+      : '自由移动：悬浮窗独立于原窗口（会出现两个窗口）；点击恢复跟随';
   }
 
   function videoPoint(event) {

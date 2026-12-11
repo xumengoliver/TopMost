@@ -30,6 +30,7 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
 - **macOS 悬浮窗可操作**：授权辅助功能后，点击悬浮窗工具栏的「操作」进入操作模式——悬浮窗变为鼠标穿透，原窗口被激活并置于其下，鼠标、键盘、滚轮和输入法直接作用于原程序；按 `⌘⌥O`（Windows/Linux `Ctrl+Alt+O`）退出操作模式。
 - **先操作、再置顶**：先把窗口设置/播放/登录好，再按 `⌘⌥P` / `Ctrl+Alt+P` 直接置顶当前最前面的窗口；不需要提前置顶。
 - **原窗口一致性**：macOS 悬浮窗显示原窗口的真实图标和完整标题，工具栏不再用 TopMost 品牌替换窗口身份。
+- **拖动即移动原窗口**：macOS 拖动置顶悬浮窗时，通过辅助功能把原窗口同步移动到相同位置/尺寸，不会再出现「两个窗口」或被跟随逻辑拉回；关闭「跟随中」才作为独立自由镜像使用。
 - **自动置顶规则**：按「应用名 / 窗口标题 / 可执行路径 / Bundle ID」组合匹配；窗口一出现就自动置顶。
 - **启动即恢复**：规则持久化在本地，TopMost 启动后自动扫描并把命中的窗口置顶。
 - **多窗口支持**：同一应用的不同窗口可独立置顶；每条规则按顺序匹配。
@@ -47,17 +48,17 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
 
 从 [Releases](../../releases) 下载对应平台的安装包：
 
-- **macOS 12+**：`TopMost-1.3.0-arm64.dmg`（Apple Silicon）或 `TopMost-1.3.0-x64.dmg`（Intel）；
+- **macOS 12+**：`TopMost-1.3.1-arm64.dmg`（Apple Silicon）或 `TopMost-1.3.1-x64.dmg`（Intel）；
   也可以用对应的 `-mac.zip` 绿色包。
   - 未签名版本首次打开：右键 → 打开；或在终端执行
     `xattr -dr com.apple.quarantine "/Applications/TopMost.app"`。
   - 首次置顶窗口时，按引导在 **系统设置 → 隐私与安全性 → 屏幕录制** 中勾选 TopMost，并重启应用。
   - 如需在悬浮窗中直接操作原窗口，再授予 **辅助功能** 权限（系统设置 → 隐私与安全性 → 辅助功能，
     勾选 `TopMost`（部分构建中显示为 `topmost-mac`））；未授权时悬浮窗为只读镜像。
-- **Windows 10/11 x64**：`TopMost-1.3.0-x64-nsis.exe` 安装版，或 `TopMost-1.3.0-x64-portable.exe`
-  绿色版；也可以解压 `TopMost-1.3.0-x64-windows-portable.zip` 直接运行 `TopMost.exe`。
-- **Linux x64**：`TopMost-1.3.0-x64.AppImage`（推荐）或 `.deb`；也可以解压
-  `TopMost-1.3.0-x64-linux-portable.zip` 运行 `topmost`。
+- **Windows 10/11 x64**：`TopMost-1.3.1-x64-nsis.exe` 安装版，或 `TopMost-1.3.1-x64-portable.exe`
+  绿色版；也可以解压 `TopMost-1.3.1-x64-windows-portable.zip` 直接运行 `TopMost.exe`。
+- **Linux x64**：`TopMost-1.3.1-x64.AppImage`（推荐）或 `.deb`；也可以解压
+  `TopMost-1.3.1-x64-linux-portable.zip` 运行 `topmost`。
   - Wayland 会话下系统不允许第三方应用强制置顶其他窗口，请切换到 X11 会话（登录界面选择
     "Ubuntu on Xorg" / "Plasma (X11)"）后使用。
 
@@ -76,6 +77,8 @@ TopMost 不修改任何目标程序，只从系统层面把窗口提到最前：
 5. 需要操作已置顶的 macOS 悬浮窗时：点击悬浮窗工具条上的「操作」；进入操作模式后直接点击/输入，
    原窗口会接收到原生事件。按 `⌘⌥O` 或托盘菜单「退出操作模式」返回普通镜像。
 6. macOS 首次使用请授予屏幕录制权限；如需操作置顶窗口，再授予辅助功能权限。
+7. 跟随模式下直接拖动置顶悬浮窗（标题栏/边缘）会**同步移动和缩放原窗口**，不会出现两个窗口或回弹；
+   关闭工具条的「跟随中」后悬浮窗才变为独立自由镜像。辅助功能未授权时拖动会自动切换为自由镜像并提示。
 
 ## 从源码构建
 
@@ -144,7 +147,7 @@ test/                     node:test 单元测试
 
 | 平台 | 构建 | 运行时验证 |
 | --- | --- | --- |
-| macOS arm64 | ✅ DMG / ZIP（本机打包） | ✅ 窗口枚举、镜像悬浮、规则自动置顶、权限引导、托盘；已在打包后的 App 上实测。辅助功能事件注入（键盘输入）已实测；悬浮窗「操作模式」的鼠标穿透需授权后实机确认 |
+| macOS arm64 | ✅ DMG / ZIP（本机打包） | ✅ 窗口枚举、镜像悬浮、规则自动置顶、权限引导、托盘；已在打包后的 App 上实测。辅助功能事件注入（键盘输入）已实测；跟随模式拖动/缩放同步原窗口已实测（Accessibility set-frame）；悬浮窗「操作模式」的鼠标穿透需授权后实机确认 |
 | macOS x64 | ✅ DMG / ZIP（交叉打包，Swift helper universal） | ⏳ 未在 Intel 实机测试 |
 | Linux x64 | ✅ 绿色包（交叉打包） | ✅ Go helper 通过 Xvfb + Openbox + 真实 X11 窗口的 E2E（置顶层级、解除、z-order 等 19 项断言）；Wayland 降级路径已测 |
 | Windows x64 | ✅ 绿色包 / 安装包（CI 构建） | ⚠️ Helper 已交叉编译 + 单测；尚未在 Windows 实机运行（GUI/置顶逻辑基于标准 Win32 API） |

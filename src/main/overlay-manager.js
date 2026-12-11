@@ -2,13 +2,15 @@
 
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
-const { BrowserWindow, desktopCapturer, screen, systemPreferences } = require('electron');
+const { BrowserWindow, desktopCapturer, systemPreferences } = require('electron');
 
 const OVERLAY_HTML = path.join(__dirname, '..', 'renderer', 'overlay.html');
 const OVERLAY_PRELOAD = path.join(__dirname, '..', 'preload', 'overlay.js');
 const MIN_WIDTH = 180;
 const MIN_HEIGHT = 120;
 const GEOMETRY_GUARD_MS = 350;
+const DRAG_MOVE_DEBOUNCE_MS = 55;
+const DRAG_SETTLE_MS = 320;
 const PATTERN_SCREEN_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
 
 function clamp(value, min, max) {
@@ -137,7 +139,13 @@ class OverlayManager extends EventEmitter {
       opacity: 1,
       ready: false,
       expectedBounds: bounds,
-      programmaticUntil: 0,
+      programmaticUntil: Date.now() + 1200,
+      pendingBounds: null,
+      targetMoveTimer: null,
+      settleTimer: null,
+      targetMoveInFlight: false,
+      userMoving: false,
+      ignoreTargetBoundsUntil: 0,
       createdAt: Date.now(),
       interactive: true,
       passThrough: false,
@@ -150,8 +158,9 @@ class OverlayManager extends EventEmitter {
     };
     this.overlays.set(id, record);
 
-    win.on('move', () => this._onUserGeometry(record));
-    win.on('resize', () => this._onUserGeometry(record));
+    win.on('move', () => this._onOverlayGeometry(record));
+    win.on('resize', () => this._onOverlayGeometry(record));
+    win.on('moved', () => this._onOverlayGeometry(record, true));
     win.once('ready-to-show', () => {
       record.expectedBounds = win.getBounds();
     });
@@ -178,18 +187,10 @@ class OverlayManager extends EventEmitter {
   }
 
   _initialBounds(targetWin) {
-    const bounds = normalizeBounds(targetWin.rect);
-    try {
-      const display = screen.getDisplayMatching(bounds);
-      const area = display.workArea;
-      bounds.width = Math.min(bounds.width, area.width);
-      bounds.height = Math.min(bounds.height, area.height);
-      bounds.x = clamp(bounds.x, area.x - Math.round(bounds.width * 0.6), area.x + area.width - 40);
-      bounds.y = clamp(bounds.y, area.y - Math.round(bounds.height * 0.6), area.y + area.height - 40);
-    } catch {
-      // ignore display errors
-    }
-    return bounds;
+    // The mirror must cover the real window exactly. Never clamp its size to
+    // the work area: a clamped mirror would leave the original window visible
+    // around the edges (the reported "two windows" symptom).
+    return normalizeBounds(targetWin.rect);
   }
 
   async _resolveSource(targetWin) {
@@ -239,14 +240,127 @@ class OverlayManager extends EventEmitter {
     }
   }
 
-  _onUserGeometry(record) {
+  /**
+   * The overlay mirrors a real target window. If the user drags/resizes the
+   * overlay while "following" is on, move the real target window to the same
+   * frame through Accessibility. Otherwise the original window would stay
+   * behind and the next sync would snap the mirror back: two visible windows.
+   */
+  _onOverlayGeometry(record, force = false) {
     if (!record || record.win.isDestroyed()) return;
     const current = record.win.getBounds();
+    if (Date.now() < record.programmaticUntil) {
+      record.expectedBounds = current;
+      return;
+    }
     if (rectsEqual(current, record.expectedBounds, 2)) return;
-    // Keep the latest geometry as the new baseline. Following mode is toggled
-    // explicitly from the overlay toolbar ("跟随中" chip) instead of by drag
-    // detection, which is unreliable across displays and window animations.
+
+    // Free/independent mirror mode: user can drag it anywhere; the original
+    // window stays where it is by design.
+    if (!record.following) {
+      record.expectedBounds = current;
+      return;
+    }
+
+    record.userMoving = true;
     record.expectedBounds = current;
+    record.pendingBounds = current;
+    clearTimeout(record.targetMoveTimer);
+    record.targetMoveTimer = setTimeout(
+      () => this._flushTargetMove(record),
+      force ? 10 : DRAG_MOVE_DEBOUNCE_MS,
+    );
+    clearTimeout(record.settleTimer);
+    record.settleTimer = setTimeout(() => {
+      record.userMoving = false;
+    }, DRAG_SETTLE_MS);
+  }
+
+  _scheduleTargetMove(record) {
+    if (!record || record.win.isDestroyed() || !record.following) return;
+    record.pendingBounds = record.win.getBounds();
+    clearTimeout(record.targetMoveTimer);
+    record.targetMoveTimer = setTimeout(
+      () => this._flushTargetMove(record),
+      DRAG_MOVE_DEBOUNCE_MS,
+    );
+  }
+
+  async _flushTargetMove(record) {
+    if (!record || record.win.isDestroyed() || !record.following) return;
+    if (!this.inputBridge?.available) {
+      this._fallbackFreeMove(record, 'interaction_unavailable');
+      return;
+    }
+    if (record.targetMoveInFlight) {
+      // A newer geometry is already pending; the in-flight completion handler
+      // will pick it up.
+      return;
+    }
+    const bounds = record.pendingBounds || record.win.getBounds();
+    const target = record.target;
+    const currentRect = target.rect || { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    if (rectsEqual(bounds, currentRect, 2)) {
+      record.pendingBounds = null;
+      return;
+    }
+
+    record.targetMoveInFlight = true;
+    try {
+      const result = await this.inputBridge.setWindowFrame({
+        pid: target.pid,
+        match: { ...currentRect },
+        frame: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      });
+      const moved = result?.frame ? normalizeBounds(result.frame) : normalizeBounds(bounds);
+      record.target = { ...target, rect: moved };
+      record.expectedBounds = record.win.getBounds();
+      record.pendingBounds = null;
+      // A window-service snapshot that was already in flight may still contain
+      // the pre-move rect. Ignore stale target geometry briefly so it cannot
+      // snap the mirror back after the user's drag ends.
+      record.ignoreTargetBoundsUntil = Date.now() + 1200;
+    } catch (error) {
+      this.logger.warn?.('[overlay] move target window failed:', error.message);
+      this._fallbackFreeMove(record, error.code || 'target_move_failed');
+    } finally {
+      record.targetMoveInFlight = false;
+      if (
+        record.following &&
+        record.pendingBounds &&
+        !record.win.isDestroyed() &&
+        !rectsEqual(record.pendingBounds, record.expectedBounds, 2)
+      ) {
+        clearTimeout(record.targetMoveTimer);
+        record.targetMoveTimer = setTimeout(
+          () => this._flushTargetMove(record),
+          DRAG_MOVE_DEBOUNCE_MS,
+        );
+      }
+    }
+  }
+
+  _fallbackFreeMove(record, code) {
+    if (!record) return;
+    record.following = false;
+    record.pendingBounds = null;
+    clearTimeout(record.targetMoveTimer);
+    clearTimeout(record.settleTimer);
+    record.userMoving = false;
+    if (!record.win.isDestroyed()) {
+      record.win.setIgnoreMouseEvents(false);
+      this._sendState(record);
+      this._sendInteractionState(record);
+    }
+    const permissionRequired = code === 'accessibility_required' || code === 'accessibility_permission_required';
+    this.emit('target-move-failed', {
+      targetId: record.id,
+      code,
+      message: permissionRequired
+        ? '拖动置顶窗口需要辅助功能授权，已切换为自由镜像模式'
+        : '无法移动原窗口，已切换为自由镜像模式',
+    });
+    if (permissionRequired) this.emit('interaction-permission-required', { targetId: record.id });
   }
 
   _sendState(record) {
@@ -377,7 +491,14 @@ class OverlayManager extends EventEmitter {
     const record = this._findByWebContents(webContentsId);
     if (!record) return;
     record.following = Boolean(following);
-    if (record.following) this._applyTargetBounds(record, record.target.rect);
+    if (record.following) {
+      this._applyTargetBounds(record, record.target.rect);
+    } else {
+      clearTimeout(record.targetMoveTimer);
+      clearTimeout(record.settleTimer);
+      record.pendingBounds = null;
+      record.userMoving = false;
+    }
     this._sendState(record);
     this.emit('state', this.getState(record));
   }
@@ -412,6 +533,8 @@ class OverlayManager extends EventEmitter {
 
   _destroy(record) {
     this.overlays.delete(String(record.id));
+    clearTimeout(record.targetMoveTimer);
+    clearTimeout(record.settleTimer);
     if (record.win && !record.win.isDestroyed()) record.win.destroy();
   }
 
@@ -445,12 +568,16 @@ class OverlayManager extends EventEmitter {
         continue;
       }
       const titleChanged = record.target.title !== target.title || record.target.app !== target.app;
+      const movedRect = record.target.rect;
       record.target = target;
+      if (Date.now() < record.ignoreTargetBoundsUntil && movedRect) {
+        record.target = { ...record.target, rect: movedRect };
+      }
       if (titleChanged && !record.win.isDestroyed()) {
         record.win.setTitle(target.title || target.app || '窗口');
       }
-      if (record.following) {
-        this._applyTargetBounds(record, target.rect);
+      if (record.following && !record.userMoving && Date.now() >= record.ignoreTargetBoundsUntil) {
+        this._applyTargetBounds(record, record.target.rect);
       }
       if (titleChanged) this._sendState(record);
     }
@@ -458,13 +585,9 @@ class OverlayManager extends EventEmitter {
 
   _applyTargetBounds(record, rect) {
     if (!record || record.win.isDestroyed()) return;
-    const normalized = normalizeBounds(rect);
-    const displayArea = screen.getDisplayMatching(normalized).workArea;
-    const target = {
-      ...normalized,
-      width: Math.min(normalized.width, displayArea.width),
-      height: Math.min(normalized.height, displayArea.height),
-    };
+    // Match the source window one-to-one, including windows larger than the
+    // visible work area, so the real window stays fully covered.
+    const target = normalizeBounds(rect);
     const current = record.win.getBounds();
     if (rectsEqual(current, target)) {
       record.expectedBounds = current;

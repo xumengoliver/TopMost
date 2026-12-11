@@ -253,7 +253,8 @@ Electron 主进程在 macOS 上只 spawn 一次，用于把镜像悬浮窗上的
 {"id":4,"cmd":"mouse","params":{"pid":123,"x":100.5,"y":220.0,"type":"down","clickCount":1}}
 {"id":5,"cmd":"key","params":{"pid":123,"code":"KeyA","key":"a","down":true,"shift":false,"control":false,"alt":false,"meta":false}}
 {"id":6,"cmd":"raise","params":{"pid":123,"x":100,"y":80,"width":800,"height":600}}
-{"id":7,"cmd":"quit"}
+{"id":7,"cmd":"set-frame","params":{"pid":123,"match":{"x":100,"y":80,"width":800,"height":600},"frame":{"x":220,"y":180,"width":800,"height":600}}}
+{"id":8,"cmd":"quit"}
 ```
 
 命令：
@@ -267,9 +268,12 @@ Electron 主进程在 macOS 上只 spawn 一次，用于把镜像悬浮窗上的
 - `key`：DOM `KeyboardEvent.code` 映射到 macOS virtual keycode；带 `shift/control/alt/meta` flags；
   无 command/control 的单字符同时设置 Unicode string。未知 key 返回 `unsupported_key`。
 - `raise`：用 Accessibility API 找到 pid 下 frame 匹配的窗口并 raise/focus，保证鼠标事件落到镜像对应的窗口。
+- `set-frame`：用 Accessibility API 找到 pid 下与 `match` frame 最接近的窗口，设置 `kAXPositionAttribute` /
+  `kAXSizeAttribute` 到 `frame`；返回窗口管理器约束后的实际 `frame`。Electron 在跟随模式下拖动悬浮窗时
+  用它同步移动原窗口，避免镜像与原窗口分离。
 - `quit`：退出。
 
-权限：`mouse` / `key` / `raise` 需要 macOS **辅助功能 / 事件投递** 权限；未授权时返回错误码
+权限：`mouse` / `key` / `raise` / `set-frame` 需要 macOS **辅助功能 / 事件投递** 权限；未授权时返回错误码
 `accessibility_required`，绝不崩溃或静默假成功。`permissions`/`request-accessibility` 不需要预先授权。
 
 > 产品默认交互路径是「操作模式」：Electron 将悬浮窗设为鼠标穿透，调用 `activate` + `raise` 让原窗口

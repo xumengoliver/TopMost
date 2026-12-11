@@ -68,6 +68,14 @@ function registerIpc({
     broadcastPermissions().catch(() => {});
   });
 
+  overlayManager?.on('target-move-failed', (info) => {
+    broadcast('topmost:toast', {
+      type: 'info',
+      message: info?.message || '无法同步移动原窗口，已切换为自由镜像模式。',
+      title: '置顶窗口移动',
+    });
+  });
+
   const broadcastPermissions = async () => {
     try {
       broadcast('topmost:permissions', await permissionsSnapshot());

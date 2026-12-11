@@ -178,6 +178,10 @@ class MacInputBridge extends EventEmitter {
     return this.call('raise', params);
   }
 
+  setWindowFrame(params) {
+    return this.call('set-frame', params);
+  }
+
   permissions() {
     return this.call('permissions');
   }

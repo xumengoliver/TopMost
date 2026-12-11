@@ -420,7 +420,7 @@ enum InputInjector {
         return application.activate(options: [.activateIgnoringOtherApps])
     }
 
-    // MARK: - Raise (Accessibility API)
+    // MARK: - Raise / set-frame (Accessibility API)
 
     /// Successful `raise` results are cached briefly: Electron calls
     /// activate+raise around mouse input, and repeated identical raises must not
@@ -428,6 +428,14 @@ enum InputInjector {
     /// service's single thread.
     private static var lastRaise: (pid: pid_t, frame: CGRect, at: UInt64)?
     private static let raiseCacheTTLNanoseconds: UInt64 = 250 * 1_000_000
+
+    /// Overlay drags send a `set-frame` request per move. The AX window matched
+    /// for the first request is reused while the `match` frame stays the same, so
+    /// a drag doesn't rescan `kAXWindowsAttribute` on every event. Same
+    /// single-threaded access rules as the raise cache.
+    private static var lastSetFrameMatch: (pid: pid_t, match: CGRect, window: AXUIElement, at: UInt64)?
+    private static let setFrameMatchCacheTTLNanoseconds: UInt64 = 750 * 1_000_000
+    private static let setFrameMatchTolerance: CGFloat = 3
 
     /// Finds the AX window of `pid` whose frame is closest to `target`,
     /// raises it and tries to make it the app's main/focused window.
@@ -441,13 +449,95 @@ enum InputInjector {
         if let cached = lastRaise,
            cached.pid == pid,
            now - cached.at < raiseCacheTTLNanoseconds,
-           abs(cached.frame.origin.x - target.origin.x) <= 1,
-           abs(cached.frame.origin.y - target.origin.y) <= 1,
-           abs(cached.frame.width - target.width) <= 1,
-           abs(cached.frame.height - target.height) <= 1 {
+           rectClose(cached.frame, target, tolerance: 1) {
             return cached.frame
         }
 
+        let matched = try matchWindow(pid: pid, target: target)
+        let window = matched.window
+        let frame = matched.frame
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        // Within the target app: main + focused window. Most apps accept at
+        // least one of these; failures are not fatal (raise already happened).
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(matched.application, kAXFocusedWindowAttribute as CFString, window)
+
+        lastRaise = (pid, frame, now)
+        lastSetFrameMatch = (pid, frame, window, now)
+        return frame
+    }
+
+    /// Moves (and optionally resizes) the AX window of `pid` closest to `match`
+    /// to `target`. Used by `set-frame` so dragging the mirror overlay moves the
+    /// real window with it. Returns the frame read back from AX after the change
+    /// (the window manager may constrain the requested geometry).
+    @discardableResult
+    static func setWindowFrame(pid: pid_t, match: CGRect, target: CGRect) throws -> CGRect {
+        try requireAccessibilityAPI()
+        try requireProcess(pid)
+
+        let now = DispatchTime.now().uptimeNanoseconds
+        let window: AXUIElement
+        let currentFrame: CGRect
+        if let cached = lastSetFrameMatch,
+           cached.pid == pid,
+           now - cached.at < setFrameMatchCacheTTLNanoseconds,
+           rectClose(cached.match, match, tolerance: setFrameMatchTolerance),
+           let cachedFrame = axFrame(of: cached.window) {
+            window = cached.window
+            currentFrame = cachedFrame
+        } else {
+            lastSetFrameMatch = nil
+            let matched = try matchWindow(pid: pid, target: match)
+            window = matched.window
+            currentFrame = matched.frame
+        }
+
+        // A drag event can be a no-op (pointer stationary / duplicate move).
+        if rectClose(currentFrame, target, tolerance: 0.5) {
+            lastSetFrameMatch = (pid, match, window, now)
+            return currentFrame
+        }
+
+        // Position first: overlay drags only change x/y.
+        var origin = target.origin
+        guard let positionValue = AXValueCreate(.cgPoint, &origin) else {
+            throw InputServiceError(InputServiceError.internalError, "could not create AXValue for the target position")
+        }
+        let positionError = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, positionValue)
+        guard positionError == .success else {
+            lastSetFrameMatch = nil
+            throw axSetError(positionError, operation: "set the window position")
+        }
+
+        // Size only when it actually changes; fixed-size windows reject resizes.
+        if abs(target.width - currentFrame.width) > 0.5 || abs(target.height - currentFrame.height) > 0.5 {
+            var size = target.size
+            guard let sizeValue = AXValueCreate(.cgSize, &size) else {
+                throw InputServiceError(InputServiceError.internalError, "could not create AXValue for the target size")
+            }
+            let sizeError = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
+            guard sizeError == .success else {
+                lastSetFrameMatch = nil
+                throw axSetError(sizeError, operation: "resize the window")
+            }
+        }
+
+        // Report what actually happened (window managers can clamp geometry).
+        let actualFrame = axFrame(of: window) ?? target
+        // The cached raise was for the old geometry and is stale now.
+        lastRaise = nil
+        lastSetFrameMatch = (pid, match, window, now)
+        return actualFrame
+    }
+
+    /// Shared AX window lookup used by `raise` and `set-frame`: enumerate the
+    /// app's windows and pick the one nearest to `target` (L1 distance).
+    private static func matchWindow(
+        pid: pid_t,
+        target: CGRect
+    ) throws -> (application: AXUIElement, window: AXUIElement, frame: CGRect) {
         let application = AXUIElementCreateApplication(pid)
         // Never let a hung target app block the input service: each AX call times
         // out after 0.5s and the window scan stops after ~1.5s (Electron's
@@ -458,7 +548,7 @@ enum InputInjector {
         let copyResult = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windowsRef)
         guard copyResult == .success else {
             if copyResult == .apiDisabled {
-                throw InputServiceError.accessibilityRequired("the raise command (Accessibility API)")
+                throw InputServiceError.accessibilityRequired("the Accessibility API")
             }
             throw InputServiceError(
                 InputServiceError.windowNotFound,
@@ -485,18 +575,32 @@ enum InputInjector {
                 "application pid \(pid) has no window with a readable AX frame"
             )
         }
+        return (application, elements[bestIndex], frames[bestIndex])
+    }
 
-        let window = elements[bestIndex]
-        let frame = frames[bestIndex]
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        // Within the target app: main + focused window. Most apps accept at
-        // least one of these; failures are not fatal (raise already happened).
-        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(application, kAXFocusedWindowAttribute as CFString, window)
+    /// Maps AXError from a set-attribute call to a protocol error.
+    private static func axSetError(_ error: AXError, operation: String) -> InputServiceError {
+        if error == .apiDisabled {
+            return InputServiceError.accessibilityRequired("window control (Accessibility API)")
+        }
+        if error == .invalidUIElement {
+            return InputServiceError(
+                InputServiceError.windowNotFound,
+                "AX window disappeared while trying to \(operation) (AXError \(error.rawValue))"
+            )
+        }
+        return InputServiceError(
+            InputServiceError.internalError,
+            "failed to \(operation) (AXError \(error.rawValue))"
+        )
+    }
 
-        lastRaise = (pid, frame, now)
-        return frame
+    /// True when all frame components are within `tolerance` points.
+    static func rectClose(_ a: CGRect, _ b: CGRect, tolerance: CGFloat) -> Bool {
+        abs(a.origin.x - b.origin.x) <= tolerance
+            && abs(a.origin.y - b.origin.y) <= tolerance
+            && abs(a.width - b.width) <= tolerance
+            && abs(a.height - b.height) <= tolerance
     }
 
     /// Index of the frame closest to `target` (L1 distance of origin + size).

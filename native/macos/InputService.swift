@@ -178,6 +178,8 @@ enum InputService {
             return (perform(request) { try activateResult(request) }, false)
         case "raise":
             return (perform(request) { try raiseResult(request) }, false)
+        case "set-frame":
+            return (perform(request) { try setFrameResult(request) }, false)
         case "quit":
             return (InputResponse.success(id: request.id, result: .object([])), true)
         default:
@@ -344,6 +346,29 @@ enum InputService {
         ])
     }
 
+    /// Drag support: `match` is the target window's current frame (used to find
+    /// the right AX window via the same nearest-frame logic as `raise`), `frame`
+    /// is the new desired geometry (usually only x/y change). Returns the frame
+    /// read back from AX after applying, which can be clamped by the window
+    /// manager.
+    private static func setFrameResult(_ request: InputRequest) throws -> JSONValue {
+        let params = try requireParams(request)
+        let pid = try requiredPID(params)
+        let match = try requiredRect(params, key: "match")
+        let frame = try requiredRect(params, key: "frame")
+        guard match.width > 0, match.height > 0 else {
+            throw InputServiceError.invalid("params.match.width and params.match.height must be positive")
+        }
+        guard frame.width > 0, frame.height > 0 else {
+            throw InputServiceError.invalid("params.frame.width and params.frame.height must be positive")
+        }
+        let actualFrame = try InputInjector.setWindowFrame(pid: pid, match: match, target: frame)
+        return .object([
+            ("pid", .int(Int(pid))),
+            ("frame", rectJSON(actualFrame)),
+        ])
+    }
+
     private static func rectJSON(_ rect: CGRect) -> JSONValue {
         .object([
             ("x", .number(rect.origin.x)),
@@ -422,6 +447,34 @@ enum InputService {
             throw InputServiceError.invalid("params.\(key) must be a string")
         }
         return string
+    }
+
+    /// Parses a nested `{x,y,width,height}` object (`set-frame` match/frame).
+    private static func requiredRect(_ params: [String: Any], key: String) throws -> CGRect {
+        guard let raw = params[key] else {
+            throw InputServiceError.invalid("request is missing \"params.\(key)\"")
+        }
+        guard let dictionary = raw as? [String: Any] else {
+            throw InputServiceError.invalid("params.\(key) must be an object with x/y/width/height")
+        }
+        func field(_ name: String) throws -> Double {
+            guard let rawValue = dictionary[name] else {
+                throw InputServiceError.invalid("request is missing \"params.\(key).\(name)\"")
+            }
+            guard let number = rawValue as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
+                throw InputServiceError.invalid("params.\(key).\(name) must be a number")
+            }
+            let value = number.doubleValue
+            guard value.isFinite else {
+                throw InputServiceError.invalid("params.\(key).\(name) must be a finite number")
+            }
+            return value
+        }
+        let x = try field("x")
+        let y = try field("y")
+        let width = try field("width")
+        let height = try field("height")
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     private static func optionalString(_ params: [String: Any], key: String) throws -> String? {
